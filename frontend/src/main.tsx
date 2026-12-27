@@ -74,14 +74,33 @@ const tabs = [
   "Tests",
   "Traceability",
   "Approvals",
+  "Delivery",
   "Integrations",
+  "Incidents",
   "History",
   "Exports",
   "Settings",
-  "Delivery",
-  "Incidents",
 ] as const;
 type Tab = typeof tabs[number];
+const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
+  { tabs: ["Documents", "Requirements", "Stories", "Tests", "Traceability", "Approvals"] },
+  { heading: "Delivery", tabs: ["Delivery", "Integrations", "Incidents"] },
+  { heading: "Project Management", tabs: ["History", "Exports", "Settings"] },
+];
+const tabLabels: Record<Tab, string> = {
+  Documents: "Documents",
+  Requirements: "Requirements",
+  Stories: "User Stories",
+  Tests: "Test Cases",
+  Traceability: "Traceability",
+  Approvals: "Approvals",
+  Integrations: "Integrations",
+  History: "History",
+  Exports: "Exports",
+  Settings: "Settings",
+  Delivery: "Delivery",
+  Incidents: "Incidents",
+};
 const tabIcons: Record<Tab, string> = {
   Documents: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
   Requirements: "M4 6h3 M10 6h10 M4 12h3 M10 12h10 M4 18h3 M10 18h10",
@@ -597,24 +616,31 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             </div>
           </div>
           <nav aria-label="Workbench navigation">
-            {tabs.map((t) => (
-              <button
-                className={tab === t ? "active" : ""}
-                aria-current={tab === t ? "page" : undefined}
-                aria-label={t}
-                title={sidebarCollapsed ? t : undefined}
-                onClick={() => {
-                  setEditing(null);
-                  setTab(t);
-                }}
-                key={t}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                  strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d={tabIcons[t]} />
-                </svg>
-                {!sidebarCollapsed && <span>{t}</span>}
-              </button>
+            {tabGroups.map((group) => (
+              <div className="nav-group" key={group.heading ?? "main"}>
+                {group.heading && !sidebarCollapsed && (
+                  <div className="nav-group-heading">{group.heading}</div>
+                )}
+                {group.tabs.map((t) => (
+                  <button
+                    className={tab === t ? "active" : ""}
+                    aria-current={tab === t ? "page" : undefined}
+                    aria-label={tabLabels[t]}
+                    title={sidebarCollapsed ? tabLabels[t] : undefined}
+                    onClick={() => {
+                      setEditing(null);
+                      setTab(t);
+                    }}
+                    key={t}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d={tabIcons[t]} />
+                    </svg>
+                    {!sidebarCollapsed && <span>{tabLabels[t]}</span>}
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
           <small hidden={sidebarCollapsed}>Local JSON storage<br />Offline mock available</small>
