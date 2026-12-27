@@ -151,7 +151,7 @@ class VectorStore:
         self._activate_collection(collection)
 
     def _embed(self, chunks):
-        vectors = normalize(self.embedder.embed([embedding_text(c) for c in chunks]))
+        vectors = normalize(self.embedder.embed_documents([embedding_text(c) for c in chunks]))
         if vectors.shape != (len(chunks), self.embedder.signature["dimensions"]):
             raise ValueError("Embedder returned invalid vector dimensions")
         return vectors
@@ -274,7 +274,7 @@ class VectorStore:
             eligible = [i for i, c in enumerate(self.chunks) if self._match(c.metadata, filters)]
             dense, lexical = [], []
             if vector and self._collection is not None and eligible and limit > 0:
-                q = normalize(self.embedder.embed([query]))[0]
+                q = normalize([self.embedder.embed_query(query)])[0]
                 if q.any():
                     by_id = {self.chunks[i].id: self.chunks[i] for i in eligible}
                     result = self._collection.query(

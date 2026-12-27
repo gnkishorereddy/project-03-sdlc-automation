@@ -1,16 +1,25 @@
 import json
 import time
 from collections.abc import Callable
-from ..telemetry import record
 
+from langchain_core.prompts import PromptTemplate
 from pydantic import BaseModel
 
 from ..config import Settings
 from ..llm import LLM, OpenAILLM, extract_json
 from ..rag.tokens import TokenCounter
 from ..memory import LongTermMemory, ShortTermMemory
+from ..telemetry import record
 
 from .prompts import BASE_SYSTEM as SYSTEM
+
+AGENT_PROMPT = PromptTemplate.from_template(
+    "TASK: {task}\n{instructions}\n\n"
+    "TEAM CONVENTIONS / PAST FEEDBACK:\n{conventions}\n\n"
+    "RECENT AGENT ACTIVITY:\n{activity}\n\n"
+    "CONTEXT:\n{context}\n\n"
+    "INPUT_JSON:\n{payload}"
+)
 
 
 class LLMResponseError(RuntimeError):
@@ -29,12 +38,11 @@ class BaseAgent:
              schema: type[BaseModel], recall_query: str = "", *, structured: bool = False,
              validate: Callable[[BaseModel], None] | None = None) -> BaseModel:
         conventions = self.long.recall(recall_query or instructions, k=3)
-        prompt = (
-            f"TASK: {task}\n{instructions}\n\n"
-            f"TEAM CONVENTIONS / PAST FEEDBACK:\n{chr(10).join('- ' + c for c in conventions) or '(none)'}\n\n"
-            f"RECENT AGENT ACTIVITY:\n{self.short.render() or '(none)'}\n\n"
-            f"CONTEXT:\n{context or '(none)'}\n\n"
-            f"INPUT_JSON:\n{json.dumps(payload, ensure_ascii=False)}"
+        prompt = AGENT_PROMPT.format(
+            task=task, instructions=instructions,
+            conventions="\n".join("- " + note for note in conventions) or "(none)",
+            activity=self.short.render() or "(none)", context=context or "(none)",
+            payload=json.dumps(payload, ensure_ascii=False),
         )
         response_options = {"schema": schema} if structured and isinstance(self.llm, OpenAILLM) else {}
         for _ in range(2):

@@ -1,9 +1,14 @@
-"""LLM abstraction: Anthropic, OpenAI, and an offline MockLLM (heuristic) so the whole pipeline runs without keys."""
+"""LangChain chat models and an offline heuristic model for demos."""
 import json
 import re
 from abc import ABC, abstractmethod
 
+from langchain.chat_models import init_chat_model
+from langchain_core.prompts import ChatPromptTemplate
+
 from .config import LLM_TIMEOUT_SECONDS, Settings
+
+CHAT_PROMPT = ChatPromptTemplate.from_messages([("system", "{system}"), ("human", "{prompt}")])
 
 
 class LLM(ABC):
@@ -13,33 +18,31 @@ class LLM(ABC):
 
 class AnthropicLLM(LLM):
     def __init__(self, model: str):
-        import anthropic
-
-        self.client, self.model = anthropic.Anthropic(timeout=LLM_TIMEOUT_SECONDS, max_retries=0), model
+        self.model = init_chat_model(
+            model, model_provider="anthropic", timeout=LLM_TIMEOUT_SECONDS, max_retries=0,
+        )
 
     def complete(self, system, prompt, max_tokens=4000):
-        r = self.client.messages.create(model=self.model, max_tokens=max_tokens, system=system,
-                                        messages=[{"role": "user", "content": prompt}])
-        return "".join(b.text for b in r.content if b.type == "text")
+        chain = CHAT_PROMPT | self.model.bind(max_tokens=max_tokens)
+        return str(chain.invoke({"system": system, "prompt": prompt}).text)
 
 
 class OpenAILLM(LLM):
     def __init__(self, model: str):
-        from openai import OpenAI
-
-        self.client, self.model = OpenAI(timeout=LLM_TIMEOUT_SECONDS, max_retries=0), model
+        self.model = init_chat_model(
+            model, model_provider="openai", timeout=LLM_TIMEOUT_SECONDS, max_retries=0,
+            use_responses_api=False,
+        )
 
     def complete(self, system, prompt, max_tokens=4000, *, schema=None):
-        options = {}
+        options = {"max_tokens": max_tokens}
         if schema is not None:
             options["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": schema.__name__, "strict": True, "schema": schema.model_json_schema()},
             }
-        r = self.client.chat.completions.create(
-            model=self.model, max_tokens=max_tokens,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}], **options)
-        return r.choices[0].message.content or ""
+        chain = CHAT_PROMPT | self.model.bind(**options)
+        return str(chain.invoke({"system": system, "prompt": prompt}).text)
 
 
 def extract_json(text: str):

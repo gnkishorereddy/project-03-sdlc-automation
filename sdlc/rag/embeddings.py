@@ -2,10 +2,11 @@
 import hashlib
 import re
 from pathlib import Path
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from functools import lru_cache
 
 import numpy as np
+from langchain_core.embeddings import Embeddings
 
 
 def normalize(vectors):
@@ -21,13 +22,19 @@ def embedding_text(chunk):
     return " > ".join(path) + "\n" + chunk.text
 
 
-class Embedder(ABC):
+class Embedder(Embeddings):
     @abstractmethod
     def embed(self, texts): ...
 
     @property
     @abstractmethod
     def signature(self): ...
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self.embed(texts).tolist() if texts else []
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
 
 
 class SBERTEmbedder(Embedder):

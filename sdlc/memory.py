@@ -41,12 +41,12 @@ class LongTermMemory:
         if self.notes:
             compatible = signature == embedder.signature
             if signature is None and not rebuild:
-                expected = embedder.embed([note["text"] for note in self.notes])
+                expected = embedder.embed_documents([note["text"] for note in self.notes])
                 old = np.array([note["vec"] for note in self.notes])
-                compatible = expected.shape == old.shape and np.allclose(expected, old, atol=1e-6)
+                compatible = np.shape(expected) == old.shape and np.allclose(expected, old, atol=1e-6)
             if rebuild:
-                vectors = embedder.embed([note["text"] for note in self.notes])
-                notes = [note | {"vec": vector.tolist()} for note, vector in zip(self.notes, vectors)]
+                vectors = embedder.embed_documents([note["text"] for note in self.notes])
+                notes = [note | {"vec": vector} for note, vector in zip(self.notes, vectors)]
                 self._save(notes)
                 self.notes = notes
             elif not compatible:
@@ -71,7 +71,7 @@ class LongTermMemory:
             raise
 
     def remember(self, text, kind="feedback"):
-        vec = self.embedder.embed([text])[0].tolist()
+        vec = self.embedder.embed_query(text)
         notes = self.notes + [{"text": text, "kind": kind, "ts": time.time(), "vec": vec}]
         self._save(notes)
         self.notes = notes
@@ -79,6 +79,6 @@ class LongTermMemory:
     def recall(self, query, k=3):
         if not self.notes:
             return []
-        q = self.embedder.embed([query])[0]
+        q = self.embedder.embed_query(query)
         scored = sorted(((float(np.dot(q, np.array(n["vec"]))), n["text"]) for n in self.notes), reverse=True)
         return [text for score, text in scored[:k] if score > 0]

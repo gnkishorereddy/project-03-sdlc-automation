@@ -3,14 +3,17 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
-from typing import Callable
+from typing import Callable, TypedDict
 import uuid
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 
 from ..config import Settings
 from ..coverage import compute_coverage, compute_requirement_coverage
 from ..llm import get_llm
 from ..memory import LongTermMemory, ShortTermMemory
-from ..models import ProcessingScope, RequirementReport, RunResult
+from ..models import ProcessingScope, RequirementReport, RunResult, TestCase, UserStory
 from ..rag.embeddings import get_embedder
 from ..rag.retriever import Retrieved, Retriever
 from ..rag.vectorstore import VectorStore
@@ -23,6 +26,20 @@ from .test_case import TestCaseAgent
 from .user_story import UserStoryAgent
 
 logger = logging.getLogger(__name__)
+
+
+class GenerationState(TypedDict, total=False):
+    request: GenerateRequest
+    filters: dict | None
+    retrieval_options: dict | None
+    query: str
+    report: RequirementReport
+    memory: ShortTermMemory
+    notes: list[str]
+    stories: list[UserStory]
+    story_groups: list[tuple[set[str], str]]
+    test_cases: list[TestCase]
+    result: RunResult
 
 
 class Coordinator:
@@ -74,38 +91,73 @@ class Coordinator:
             max_refine_rounds: int = 2, mode: str = "query", retrieval_options=None) -> RunResult:
         req = GenerateRequest(query=query, max_stories=max_stories, k=k, max_refine_rounds=max_refine_rounds,
                               mode=mode, doc=(filters or {}).get("doc"), doc_type=(filters or {}).get("doc_type"))
-        query = req.query or "Complete selected documents"
-        report = self.extract_requirements(req.query, k=k, filters=filters, mode=mode, retrieval_options=retrieval_options)
+        state = generation_graph.invoke({
+            "request": req, "filters": filters, "retrieval_options": retrieval_options,
+        }, context=self)
+        return state["result"]
+
+    @staticmethod
+    def _extract_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
+        req = state["request"]
+        report = runtime.context.extract_requirements(
+            req.query, k=req.k, filters=state["filters"], mode=req.mode,
+            retrieval_options=state["retrieval_options"],
+        )
         if not report.requirements:
             raise ValueError("No source-grounded requirements were extracted from the selected documents.")
-        short = ShortTermMemory()
-        story_agent = UserStoryAgent(self.llm, short, self.long)
-        test_agent = TestCaseAgent(self.llm, short, self.long)
-        refinement_agent = RefinementAgent(self.llm, short, self.long)
-        notes = list(report.notes)
-        stories, test_cases = [], []
-        requirements_by_id = {r.id: r for r in report.requirements}
-        story_groups = []
-        for batch in requirement_batches(report.requirements, self.s.context_char_budget,
-                                         story_agent.tokens, self.s.context_token_budget):
-            remaining = max_stories - len(stories)
+        return {
+            "report": report, "query": req.query or "Complete selected documents",
+            "memory": ShortTermMemory(), "notes": list(report.notes),
+        }
+
+    @staticmethod
+    def _stories_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
+        coordinator = runtime.context
+        report = state["report"]
+        story_agent = UserStoryAgent(coordinator.llm, state["memory"], coordinator.long)
+        stories, story_groups = [], []
+        for batch in requirement_batches(report.requirements, coordinator.s.context_char_budget,
+                                         story_agent.tokens, coordinator.s.context_token_budget):
+            remaining = state["request"].max_stories - len(stories)
             if remaining <= 0:
                 break
             context, labels = requirement_context(batch)
-            generated = story_agent.run(context, labels, remaining, query, requirements=batch,
+            generated = story_agent.run(context, labels, remaining, state["query"], requirements=batch,
                                         start_index=len(stories) + 1)
             stories.extend(generated)
             if generated:
                 story_groups.append(({s.id for s in generated}, context))
         if not stories:
             raise ValueError("The model produced no grounded user stories from the extracted requirements.")
-        for story in stories:
+        return {"stories": stories, "story_groups": story_groups}
+
+    @staticmethod
+    def _tests_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
+        coordinator = runtime.context
+        requirements_by_id = {r.id: r for r in state["report"].requirements}
+        test_agent = TestCaseAgent(coordinator.llm, state["memory"], coordinator.long)
+        notes, test_cases = list(state["notes"]), []
+        for story in state["stories"]:
             context, _ = requirement_context([requirements_by_id[rid] for rid in story.requirement_ids])
             generated = test_agent.run([story], context, start_index=len(test_cases) + 1)
             if not generated:
                 notes.append(f"No mapped test cases were generated for {story.id}. Review its coverage gaps.")
             test_cases.extend(generated)
-        self._refine(refinement_agent, story_groups, stories, test_cases, notes, max_refine_rounds)
+        return {"test_cases": test_cases, "notes": notes}
+
+    @staticmethod
+    def _refine_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
+        coordinator = runtime.context
+        agent = RefinementAgent(coordinator.llm, state["memory"], coordinator.long)
+        stories, cases, notes = list(state["stories"]), list(state["test_cases"]), list(state["notes"])
+        coordinator._refine(agent, state["story_groups"], stories, cases, notes, state["request"].max_refine_rounds)
+        return {"stories": stories, "test_cases": cases, "notes": notes}
+
+    @staticmethod
+    def _save_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
+        coordinator = runtime.context
+        report, query = state["report"], state["query"]
+        stories, test_cases, notes = state["stories"], state["test_cases"], list(state["notes"])
         coverage = compute_coverage(stories, test_cases)
         requirement_coverage = compute_requirement_coverage(report.requirements, stories, test_cases)
         if requirement_coverage["requirements_without_stories"]:
@@ -114,10 +166,10 @@ class Coordinator:
                            test_cases=test_cases, coverage=coverage, notes=notes,
                            citations=report.citations, requirements=report.requirements, findings=report.findings,
                            requirement_coverage=requirement_coverage, scope=report.scope)
-        (self.s.data_dir / "runs" / f"{result.run_id}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
-        self.long.remember(f"Run for '{query}' produced {len(result.stories)} stories, "
-                           f"{len(result.test_cases)} tests, {result.coverage['percent']}% mapped coverage (not semantically verified).", kind="run")
-        return result
+        (coordinator.s.data_dir / "runs" / f"{result.run_id}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        coordinator.long.remember(f"Run for '{query}' produced {len(result.stories)} stories, "
+                                  f"{len(result.test_cases)} tests, {result.coverage['percent']}% mapped coverage (not semantically verified).", kind="run")
+        return {"result": result}
 
     @staticmethod
     def _refine(agent, story_groups, stories, cases, notes, rounds):
@@ -181,3 +233,22 @@ class Coordinator:
         self.store.replace_doc(name, chunks, progress=report)
         report("completed")
         return len(chunks)
+
+
+def _build_generation_graph():
+    graph = StateGraph(GenerationState, context_schema=Coordinator)
+    graph.add_node("extract_requirements", Coordinator._extract_stage)
+    graph.add_node("generate_stories", Coordinator._stories_stage)
+    graph.add_node("generate_test_cases", Coordinator._tests_stage)
+    graph.add_node("refine_coverage", Coordinator._refine_stage)
+    graph.add_node("save_run", Coordinator._save_stage)
+    graph.add_edge(START, "extract_requirements")
+    graph.add_edge("extract_requirements", "generate_stories")
+    graph.add_edge("generate_stories", "generate_test_cases")
+    graph.add_edge("generate_test_cases", "refine_coverage")
+    graph.add_edge("refine_coverage", "save_run")
+    graph.add_edge("save_run", END)
+    return graph.compile()
+
+
+generation_graph = _build_generation_graph()

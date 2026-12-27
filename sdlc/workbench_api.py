@@ -13,6 +13,7 @@ from pydantic import Field
 from .agents.base import LLMResponseError
 from .auth import require_user
 from . import delivery, engineering
+from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
 from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
 from .persistence import write_json
@@ -297,18 +298,6 @@ def feedback(project: str, req: FeedbackReq):
             service().coordinator(project).long.remember(req.text, kind="review_feedback")
             return {"stored": True}
     return invoke(remember)
-
-
-class StageRequest(ValidatedModel):
-    stage: engineering.Stage
-    action: Literal["generate", "edit", "approve", "reject", "execute"]
-    revision: int = Field(ge=0)
-    artifact: dict | None = None
-
-
-class GitHubRequest(ValidatedModel):
-    revision: int = Field(ge=0)
-    mode: Literal["mock", "real"]
 
 
 @router.get("/{project}/runs/{run}/delivery")

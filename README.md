@@ -45,8 +45,10 @@ Open:
 ### Classroom sign-in
 
 Create your account in the React workbench. No login settings are needed in `.env`.
-Mock mode works offline. For live generation set `LLM_PROVIDER=anthropic` with
-`ANTHROPIC_API_KEY`, or `LLM_PROVIDER=openai` with `OPENAI_API_KEY` and the optional OpenAI SDK.
+Mock mode works offline with cached embeddings. For live generation set `LLM_PROVIDER=anthropic`
+with `ANTHROPIC_API_KEY`, or `LLM_PROVIDER=openai` with `OPENAI_API_KEY`. Both LangChain provider
+integrations are installed by `requirements.txt`. For an existing checkout, rerun the install
+command and restart the API. Existing projects and retrieval snapshots can be reused.
 Keep the server on localhost and change the public defaults before sharing access.
 
 Choose **Sign up** to create an account and sign in immediately.
@@ -209,7 +211,8 @@ npm.cmd run build
 Upload BRD/PRD/Test documents and extract **original requirements + review findings** before
 creating **User Stories + Acceptance Criteria + Test Cases**. Requirements retain stable ids,
 source document/section/page/chunk metadata, and supporting evidence. The implementation uses
-plain Python agents, a local RAG store, FastAPI, a CLI and the React workbench.
+specialized Python agents with LangChain and LangGraph, a local RAG store, FastAPI, a CLI and
+the React workbench.
 
 ## Architecture
 ```text
@@ -229,8 +232,19 @@ RunResult JSON: requirements + findings + stories + criteria + tests + requireme
                                                                          |
                  CSV export / Jira stories / TestRail cases / explicit mock connector
 ```
-The coordinator keeps run artifacts in local variables and shares ShortTermMemory across agents in
-the run. LongTermMemory recalls feedback and team conventions.
+LangGraph keeps the report, stories, test cases and shared short-term memory in per-run state.
+The generation graph extracts requirements, generates stories and test cases, runs bounded
+coverage refinement and saves the run. Long-term memory recalls feedback and team conventions.
+
+Delivery uses a separate LangGraph workflow from the same API used by React. Each request
+checks the current saved revision and upstream approvals before it can generate, edit, record a
+decision, execute isolated tests or publish a draft pull request. Project JSON holds the workflow
+state between human actions and server restarts. The graphs run in the API process.
+
+LangChain formats agent and provider prompts, calls OpenAI and Anthropic chat models, and runs the
+ranking and context-packing steps for query retrieval. The Sentence Transformers adapter
+implements the LangChain embeddings interface and retains its existing windowed pooling. In-memory
+Chroma, BM25, reranking and source citations continue to use the existing project settings.
 
 Key design choices
 - **Traceability:** LLM cites `S1..Sn`; labels are mapped back to chunk ids, hallucinated citations are dropped; stories without a valid source are discarded.
@@ -326,8 +340,7 @@ resolve to new revision chunks. Uploading the same exact name still replaces tha
 - LLM responses: Pydantic schemas validate story/test/refinement envelopes, required fields,
   nonblank text, nonempty criteria/steps/mappings, unique criteria, allowed priorities/types,
   and strict criterion indexes. Schema validation does not establish semantic correctness.
-- Supported LLM providers: `mock`, `anthropic`, `openai`. Install the optional OpenAI SDK
-  before selecting OpenAI. Unknown providers or embedding backends raise errors.
+- Supported LLM providers: `mock`, `anthropic`, `openai`. Unknown providers or embedding backends raise errors.
 - Supported push targets: `mock`, `jira`, `testrail`. Real targets require their credentials;
   Jira pushes only stories and TestRail pushes only tests. TestRail section defaults to `1`.
 - Invalid API requests return 422, invalid initial model output returns 502 after one retry,
@@ -911,12 +924,12 @@ files separately if you need to retain them across checkouts.
 
 ### Prompts, state, retries and evaluation
 
-Prompts are centralized in `sdlc/agents/prompts.py`. Existing specialized extraction, story/criteria,
-test and refinement agents remain in place; `QualityReviewAgent` adds semantic review. The existing
-shared state, short/long-term memory, structured Pydantic responses, source grounding, conditional
-coverage checks and bounded refinement are retained. Provider failures and malformed schemas receive
-one bounded retry. `LLM_TIMEOUT_SECONDS` configures real SDK calls; SDK-level automatic retries are
-disabled so there is one retry owner.
+Task instructions are centralized in `sdlc/agents/prompts.py`. The specialized extraction,
+story, test, refinement and review agents keep their Pydantic validation, grounding checks and
+memory. Agent prompts and real chat models use LangChain. The offline provider still uses
+deterministic heuristics for teaching. Provider failures and malformed output receive one bounded
+agent retry. `LLM_TIMEOUT_SECONDS` configures the real provider calls. The provider SDKs run with
+their automatic retries disabled.
 
 Workflow metrics record wall-clock latency, call outcomes and input/output token estimates using the
 configured tokenizer. Counts are **local estimates**, not provider billing usage. Quality review

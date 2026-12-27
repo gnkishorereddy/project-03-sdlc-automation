@@ -202,28 +202,68 @@ def test_invalid_ai_review_saves_job_snapshot_and_allows_retry(bench, monkeypatc
     assert not retried["approvals"]
 
 
-def test_openai_quality_review_requests_strict_schema():
-    from types import SimpleNamespace
+def test_openai_quality_review_requests_strict_schema(monkeypatch):
+    import json
 
+    import httpx
+
+    from sdlc import llm as models
     from sdlc.agents.quality import Judgments
     from sdlc.llm import OpenAILLM
 
     sent = {}
 
-    def create(**kwargs):
-        sent.update(kwargs)
-        message = SimpleNamespace(content='{"judgments":[]}')
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    def handle(request):
+        assert request.url.path == "/v1/chat/completions"
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": "gpt-4o",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": '{"judgments":[]}'}}],
+        })
 
-    llm = OpenAILLM.__new__(OpenAILLM)
-    llm.model = "gpt-4o"
-    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    assert llm.complete("Review", "Return JSON", schema=Judgments) == '{"judgments":[]}'
+    init_model = models.init_chat_model
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(models, "init_chat_model", lambda *args, **kwargs: init_model(
+            *args, **kwargs, api_key="test-key", base_url="https://example.invalid/v1", http_client=client,
+        ))
+        llm = OpenAILLM("gpt-4o")
+        assert llm.complete("Review", "Return JSON", schema=Judgments) == '{"judgments":[]}'
+    assert sent["messages"] == [
+        {"role": "system", "content": "Review"}, {"role": "user", "content": "Return JSON"},
+    ]
     response_format = sent["response_format"]
     assert response_format["type"] == "json_schema"
     assert response_format["json_schema"]["strict"] is True
     required = response_format["json_schema"]["schema"]["$defs"]["Judgment"]["required"]
     assert set(required) == {"test_id", "verified", "reason"}
+
+
+def test_anthropic_langchain_preserves_prompt_and_text_blocks(monkeypatch):
+    from types import SimpleNamespace
+
+    from anthropic.types import Message
+    from langchain_anthropic import ChatAnthropic
+
+    from sdlc import llm as models
+
+    def create(model, payload):
+        assert payload["system"] == "Review"
+        assert payload["messages"] == [{"role": "user", "content": "Use {literal} JSON"}]
+        assert payload["max_tokens"] == 123
+        message = Message.model_validate({
+            "id": "msg_test", "type": "message", "role": "assistant", "model": "claude-sonnet-4-6",
+            "content": [{"type": "text", "text": '{"judgments":'}, {"type": "text", "text": "[]}"}],
+            "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 4, "output_tokens": 5},
+        })
+        return SimpleNamespace(parse=lambda: message)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://example.invalid")
+    monkeypatch.setattr(ChatAnthropic, "_create", create)
+    llm = models.AnthropicLLM("claude-sonnet-4-6")
+    assert llm.complete("Review", "Use {literal} JSON", max_tokens=123) == '{"judgments":[]}'
 
 
 def test_empty_project_rejects_generation_before_queuing(client):

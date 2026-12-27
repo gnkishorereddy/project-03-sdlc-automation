@@ -5,11 +5,14 @@ import hashlib
 import json
 import re
 import time
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PureWindowsPath
-from typing import Literal
+from typing import Literal, TypedDict
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from pydantic import Field
 
 from .agents.base import BaseAgent
@@ -19,9 +22,22 @@ from .memory import ShortTermMemory
 from .models import Text, ValidatedModel
 from .persistence import identifier, read_json, write_json, write_text
 from .test_runner import run_tests
+from .workbench import Workbench
 
 Stage = Literal["design", "development", "review", "tests"]
 STAGES = ("design", "development", "review", "tests")
+
+
+class StageRequest(ValidatedModel):
+    stage: Stage
+    action: Literal["generate", "edit", "approve", "reject", "execute"]
+    revision: int = Field(ge=0)
+    artifact: dict | None = None
+
+
+class GitHubRequest(ValidatedModel):
+    revision: int = Field(ge=0)
+    mode: Literal["mock", "real"]
 
 
 class PlannedFile(ValidatedModel):
@@ -282,48 +298,106 @@ def _execute(stages, artifact):
     return result
 
 
+@dataclass(frozen=True)
+class DeliveryContext:
+    bench: Workbench
+    project: str
+    run: str
+    actor: str
+
+
+class DeliveryState(TypedDict, total=False):
+    action: Literal["generate", "edit", "execute", "approve", "reject", "publish"]
+    request: StageRequest | GitHubRequest
+    workflow: dict
+    facts: dict
+    preceding: tuple[str, ...]
+    criteria: dict
+    entry: dict
+    result: dict
+
+
+def _approval_gate(state: DeliveryState, runtime: Runtime[DeliveryContext]):
+    context = runtime.context
+    request, action = state["request"], state["action"]
+    workflow, facts = _load(context.bench, context.project, context.run)
+    if action == "publish":
+        _ready(workflow, request.revision, STAGES)
+        if not workflow["stages"]["tests"].get("result", {}).get("passed"):
+            raise ValueError("Passing isolated test results are required")
+        return {"workflow": workflow}
+    stage = request.stage
+    preceding = STAGES[:STAGES.index(stage)]
+    _ready(workflow, request.revision, preceding)
+    entry = workflow["stages"].get(stage)
+    if action != "generate" and not entry:
+        raise ValueError("Generate this stage first")
+    return {
+        "workflow": workflow, "facts": facts, "preceding": preceding,
+        "criteria": _criteria(facts) if stage == "tests" else {}, "entry": entry,
+    }
+
+
+def _generate_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
+    context = runtime.context
+    entry = _generate(
+        context.bench.coordinator(context.project), state["request"].stage,
+        state["workflow"]["stages"], state["preceding"], state["facts"], state["criteria"],
+    )
+    return {"entry": entry}
+
+
+def _edit_stage(state: DeliveryState):
+    request = state["request"]
+    artifact = _check(request.stage, request.artifact, state["criteria"], state["workflow"]["stages"])
+    entry = dict(state["entry"], artifact=artifact, status="draft", mode="edited")
+    entry.pop("result", None)
+    return {"entry": entry}
+
+
+def _execute_stage(state: DeliveryState):
+    if state["request"].stage != "tests":
+        raise ValueError("Only test scripts can be executed")
+    entry = state["entry"]
+    result = _execute(state["workflow"]["stages"], entry["artifact"])
+    return {"entry": dict(entry, result=result, status="draft")}
+
+
+def _decide_stage(state: DeliveryState):
+    entry = state["entry"]
+    approve = state["action"] == "approve"
+    if approve and state["request"].stage == "tests" and not entry.get("result", {}).get("passed"):
+        raise ValueError("Run the current test scripts successfully before approving")
+    return {"entry": dict(entry, status="approved" if approve else "rejected")}
+
+
+def _save_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
+    context = runtime.context
+    stage, action = state["request"].stage, state["action"]
+    workflow, entry = state["workflow"], state["entry"]
+    stages = workflow["stages"]
+    if stage == "development":
+        entry["diffs"] = {
+            filename: "".join(difflib.unified_diff(
+                [], source.splitlines(keepends=True),
+                fromfile="/dev/null", tofile="new/" + filename,
+            )) for filename, source in entry["artifact"]["files"].items()
+        }
+    for downstream in STAGES[STAGES.index(stage) + 1:]:
+        stages.pop(downstream, None)
+    if stage == "tests":
+        criteria = state["criteria"]
+        entry["traceability"] = [{**row, **criteria[row["criterion_id"]]}
+                                 for row in entry["artifact"]["trace"]]
+    stages[stage] = entry
+    workflow["revision"] += 1
+    workflow["history"].append({"stage": stage, "action": action, "actor": context.actor, "at": time.time()})
+    write_json(_path(context.bench, context.project, context.run), workflow)
+    return {"result": _with_code_export(context.bench, context.project, context.run, workflow)}
+
+
 def operate(bench, project, run, request, actor):
-    with bench.project_lock(project):
-        workflow, facts = _load(bench, project, run)
-        stage, action = request.stage, request.action
-        index = STAGES.index(stage)
-        preceding = STAGES[:index]
-        _ready(workflow, request.revision, preceding)
-        stages = workflow["stages"]
-        criteria = _criteria(facts) if stage == "tests" else {}
-        entry = stages.get(stage)
-        if action == "generate":
-            entry = _generate(bench.coordinator(project), stage, stages, preceding, facts, criteria)
-        elif not entry:
-            raise ValueError("Generate this stage first")
-        elif action == "edit":
-            entry.update(artifact=_check(stage, request.artifact, criteria, stages), status="draft", mode="edited")
-            entry.pop("result", None)
-        elif action == "execute":
-            if stage != "tests":
-                raise ValueError("Only test scripts can be executed")
-            entry.update(result=_execute(stages, entry["artifact"]), status="draft")
-        else:
-            if action == "approve" and stage == "tests" and not entry.get("result", {}).get("passed"):
-                raise ValueError("Run the current test scripts successfully before approving")
-            entry["status"] = "approved" if action == "approve" else "rejected"
-        if stage == "development":
-            entry["diffs"] = {
-                filename: "".join(difflib.unified_diff(
-                    [], source.splitlines(keepends=True),
-                    fromfile="/dev/null", tofile="new/" + filename,
-                )) for filename, source in entry["artifact"]["files"].items()
-            }
-        for downstream in STAGES[index + 1:]:
-            stages.pop(downstream, None)
-        if stage == "tests":
-            entry["traceability"] = [{**row, **criteria[row["criterion_id"]]}
-                                     for row in entry["artifact"]["trace"]]
-        stages[stage] = entry
-        workflow["revision"] += 1
-        workflow["history"].append({"stage": stage, "action": action, "actor": actor, "at": time.time()})
-        write_json(_path(bench, project, run), workflow)
-        return _with_code_export(bench, project, run, workflow)
+    return _run_delivery(bench, project, run, request, actor, request.action)
 
 
 def _source(stages):
@@ -389,29 +463,64 @@ def code_zip(bench, project, run):
         return buffer.getvalue()
 
 
-def publish(bench, project, run, request, actor):
+def _publish_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
+    context = runtime.context
+    bench, project, run = context.bench, context.project, context.run
+    workflow, mode = state["workflow"], state["request"].mode
+    stages = workflow["stages"]
+    files = {**_source(stages), **stages["tests"]["artifact"]["files"]}
+    digest = hashlib.sha256(json.dumps([project, files], sort_keys=True).encode()).hexdigest()[:32]
+    simulated = any(entry.get("origin", entry["mode"]) == "mock" for entry in stages.values())
+    bundle = {"id": digest, "files": files, "simulated": simulated}
+    result = mock_pull_request(bench.path(project), bundle) if mode == "mock" else draft_pull_request(bundle)
+    publication = {**result, "bundle_id": digest, "mode": mode}
+    existing = next((entry for entry in workflow["publications"]
+                     if all(entry[key] == publication[key] for key in ("mode", "repository", "branch"))), None)
+    if existing is None:
+        workflow["publications"].append(publication)
+        workflow["history"].append({"action": "publish", "actor": context.actor, "at": time.time(),
+                                    "mode": mode, "bundle_id": digest})
+    elif existing != publication:
+        existing.update(publication)
+    write_json(_path(bench, project, run), workflow)
+    return {"result": workflow}
+
+
+def _build_delivery_graph():
+    graph = StateGraph(DeliveryState, context_schema=DeliveryContext)
+    graph.add_node("check_approvals", _approval_gate)
+    graph.add_node("generate_artifact", _generate_stage)
+    graph.add_node("edit_artifact", _edit_stage)
+    graph.add_node("execute_tests", _execute_stage)
+    graph.add_node("record_decision", _decide_stage)
+    graph.add_node("save_stage", _save_stage)
+    graph.add_node("publish_draft_pr", _publish_stage)
+    graph.add_edge(START, "check_approvals")
+    graph.add_conditional_edges("check_approvals", lambda state: state["action"], {
+        "generate": "generate_artifact",
+        "edit": "edit_artifact",
+        "execute": "execute_tests",
+        "approve": "record_decision",
+        "reject": "record_decision",
+        "publish": "publish_draft_pr",
+    })
+    for node in ("generate_artifact", "edit_artifact", "execute_tests", "record_decision"):
+        graph.add_edge(node, "save_stage")
+    graph.add_edge("save_stage", END)
+    graph.add_edge("publish_draft_pr", END)
+    return graph.compile()
+
+
+delivery_graph = _build_delivery_graph()
+
+
+def _run_delivery(bench, project, run, request, actor, action):
     with bench.project_lock(project):
-        workflow, _ = _load(bench, project, run)
-        _ready(workflow, request.revision, STAGES)
-        stages = workflow["stages"]
-        if not stages["tests"].get("result", {}).get("passed"):
-            raise ValueError("Passing isolated test results are required")
-        files = {**_source(stages), **stages["tests"]["artifact"]["files"]}
-        digest = hashlib.sha256(json.dumps([project, files], sort_keys=True).encode()).hexdigest()[:32]
-        simulated = any(entry.get("origin", entry["mode"]) == "mock" for entry in stages.values())
-        bundle = {"id": digest, "files": files, "simulated": simulated}
-        if request.mode == "mock":
-            result = mock_pull_request(bench.path(project), bundle)
-        else:
-            result = draft_pull_request(bundle)
-        publication = {**result, "bundle_id": digest, "mode": request.mode}
-        existing = next((entry for entry in workflow["publications"]
-                         if all(entry[key] == publication[key] for key in ("mode", "repository", "branch"))), None)
-        if existing is None:
-            workflow["publications"].append(publication)
-            workflow["history"].append({"action": "publish", "actor": actor, "at": time.time(),
-                                        "mode": request.mode, "bundle_id": digest})
-        elif existing != publication:
-            existing.update(publication)
-        write_json(_path(bench, project, run), workflow)
-        return workflow
+        return delivery_graph.invoke(
+            {"request": request, "action": action},
+            context=DeliveryContext(bench=bench, project=project, run=run, actor=actor),
+        )["result"]
+
+
+def publish(bench, project, run, request, actor):
+    return _run_delivery(bench, project, run, request, actor, "publish")

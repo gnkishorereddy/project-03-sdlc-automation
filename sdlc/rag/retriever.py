@@ -1,5 +1,8 @@
 """Independent BM25/vector candidates -> RRF -> optional reranking -> budgeted cited context."""
 from dataclasses import dataclass, field
+from typing import TypedDict
+
+from langchain_core.runnables import RunnableLambda
 
 from ..config import Settings
 from ..ingestion.chunking import Chunk
@@ -43,6 +46,17 @@ def reciprocal_rank_fusion(rankings, constant=60):
     return scores
 
 
+class RetrievalQuery(TypedDict):
+    query: str
+    k: int
+    filters: dict | None
+    mode: str
+    threshold: float
+    rerank: bool | None
+    include_neighbors: bool
+    token_budget: int | None
+
+
 class Retriever:
     def __init__(self, store, char_budget=12000, settings=None):
         self.store, self.char_budget = store, char_budget
@@ -57,9 +71,24 @@ class Retriever:
         threshold = self.settings.min_relevance if min_score is None else min_score
         if mode not in {"hybrid", "vector", "keyword"} or not 0 <= threshold <= 1:
             raise ValueError("Invalid retrieval mode or relevance threshold")
-        ordered, details = self._rank(request.query, max(k, self.settings.retrieval_candidates),
-                                      filters, mode, threshold, rerank)
-        return self._pack(ordered, details, k, filters, include_neighbors, token_budget)
+        ranking = RunnableLambda(self._rank_query, name="Rank vector and keyword candidates")
+        chain = ranking | RunnableLambda(self._pack_query, name="Pack budgeted context and citations")
+        return chain.invoke(RetrievalQuery(
+            query=request.query, k=k, filters=filters, mode=mode, threshold=threshold,
+            rerank=rerank, include_neighbors=include_neighbors, token_budget=token_budget,
+        ))
+
+    def _rank_query(self, request: RetrievalQuery):
+        ranking = self._rank(
+            request["query"], max(request["k"], self.settings.retrieval_candidates),
+            request["filters"], request["mode"], request["threshold"], request["rerank"],
+        )
+        return request, ranking
+
+    def _pack_query(self, ranked):
+        request, (ordered, details) = ranked
+        return self._pack(ordered, details, request["k"], request["filters"],
+                          request["include_neighbors"], request["token_budget"])
 
     def _rank(self, query, pool, filters, mode, threshold, rerank):
         dense, keyword = self.store.rankings(query, pool, filters, vector=mode != "keyword",
