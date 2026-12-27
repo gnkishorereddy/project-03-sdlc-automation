@@ -90,6 +90,27 @@ class RequirementStoryFields(StoryFields):
     requirement_ids: list[Text] = Field(min_length=1)
     criterion_requirement_ids: list[list[Text]] = Field(min_length=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def drop_unlinked_requirements_from_proposal(cls, data):
+        # Only repair the model's redundant story-level list. Criterion links stay authoritative.
+        if not isinstance(data, dict):
+            return data
+        declared = data.get("requirement_ids")
+        links = data.get("criterion_requirement_ids")
+        if not isinstance(declared, list) or not all(isinstance(item, str) and item.strip() for item in declared):
+            return data
+        if not isinstance(links, list) or not all(
+            isinstance(row, list) and row and all(isinstance(item, str) and item.strip() for item in row)
+            for row in links
+        ):
+            return data
+        mapped = {item.strip() for row in links for item in row}
+        declared_ids = {item.strip() for item in declared}
+        if len(declared_ids) != len(declared) or not mapped or not mapped.issubset(declared_ids):
+            return data
+        return {**data, "requirement_ids": [item for item in declared if item.strip() in mapped]}
+
 
 class RequirementStoriesResponse(ValidatedModel):
     stories: list[RequirementStoryFields]

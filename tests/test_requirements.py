@@ -259,6 +259,34 @@ def test_story_generation_cannot_omit_or_invent_requirement_links(coord):
     assert agent.run(context, labels, 1, "login", requirements=requirements) == []
 
 
+def test_workflow_preserves_criteria_when_model_adds_an_unlinked_requirement(coord):
+    unlinked = []
+
+    class ExtraRequirementLLM(MockLLM):
+        def complete(self, system, prompt, **kwargs):
+            raw = super().complete(system, prompt, **kwargs)
+            if not prompt.startswith("TASK: user_stories"):
+                return raw
+            payload = json.JSONDecoder().raw_decode(prompt.split("INPUT_JSON:", 1)[1].lstrip())[0]
+            draft = json.loads(raw)
+            proposal = draft["stories"][0]
+            extra = next(req["id"] for req in payload["requirements"] if req["id"] not in proposal["requirement_ids"])
+            proposal["requirement_ids"].append(extra)
+            unlinked.append(extra)
+            return json.dumps(draft)
+
+    coord.llm = ExtraRequirementLLM()
+    run = coord.run(mode="document", max_stories=1, max_refine_rounds=0)
+    assert len(unlinked) == 1
+    story, = run.stories
+    assert unlinked[0] not in story.requirement_ids
+    assert unlinked[0] in run.requirement_coverage["requirements_without_stories"]
+    assert set(story.requirement_ids) == {rid for links in story.criterion_requirement_ids for rid in links}
+    assert run.test_cases and coord.load_run(run.run_id) == run
+    with pytest.raises(ValueError, match="Every story requirement must be linked to a criterion"):
+        UserStory.model_validate({**story.model_dump(), "requirement_ids": [*story.requirement_ids, unlinked[0]]})
+
+
 @pytest.mark.parametrize("field", ["requirement_ids", "criterion_ids", "criterion_requirement_ids"])
 def test_refinement_cannot_rewrite_traceability(coord, field):
     run = coord.run("login", max_stories=1)

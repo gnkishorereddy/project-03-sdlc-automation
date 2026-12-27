@@ -46,7 +46,8 @@ USER_STORY_INSTR = (
     '"requirement_ids":["REQ-..."],"criterion_requirement_ids":[["REQ-..."]]}]}. '
     "Max items = INPUT_JSON.max_items. Each story needs 2-4 testable criteria. "
     "Each criterion must cite one or more supplied requirement ids, in a parallel list matching criterion order. "
-    "The union of criterion links must equal the story requirement_ids. Do not invent requirement ids. "
+    "Build criterion_requirement_ids first, then set requirement_ids to exactly the unique ids from those links. "
+    "Leave a requirement out of the story if no criterion tests it. Do not invent requirement ids. "
     "Include at least one source label supporting those requirements. Flagged requirements remain unchanged."
 )
 
