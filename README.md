@@ -91,7 +91,8 @@ so restarting the API signs everyone out.
 1. Upload a BRD or PRD, generate a workflow snapshot, then approve its
    requirements and stories in that order under **Approvals**. Acceptance criteria belong to the stories.
 2. In **Delivery**, generate and approve **Technical design**. The agent proposes an architecture and
-   a file plan from the approved requirements, stories and criteria. No starter repository is required.
+   a file plan from the approved requirements, stories and criteria. Delivery shows a visual
+   architecture preview based on that plan and can export it as a PNG. No starter repository is required.
 3. Generate **Development**. The Developer Agent implements the plan from scratch. The supported
    structure is Python 3.11, standard-library code, an `app.py` entry point with `main()`
    and a `raise SystemExit(main())` guard, and up to seven

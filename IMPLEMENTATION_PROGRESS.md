@@ -12,6 +12,7 @@ Implemented sequentially on top of the existing ingestion/RAG pipeline:
 - [x] Approval-only real/mock publishing, durable intent, cross-run deduplication and manual uncertainty reconciliation.
 - [x] Separate project-scoped local mock Jira and mock TestRail JSON stores; generic mock connector retained.
 - [x] React/TypeScript workbench and same-origin FastAPI static serving.
+- [x] Delivery architecture diagram preview and client-side PNG export from the technical design file plan.
 - [x] Per-document ingestion jobs with persisted stage events, elapsed time, errors and committed indexing results.
 - [x] BM25 token index built with the committed vector snapshot and reconstructed from it on load.
 - [x] Offline end-to-end project workflow and mocked Jira/TestRail REST contract tests.

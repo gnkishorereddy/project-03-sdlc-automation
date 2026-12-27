@@ -972,6 +972,48 @@ article > .row h3 {
   }
 }
 
+.architecture-preview {
+  margin: 18px 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.architecture-preview h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.architecture-preview p {
+  margin: 3px 0 10px;
+  font-size: 12px;
+}
+
+.architecture-preview .row {
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.architecture-preview .row p {
+  margin-bottom: 0;
+}
+
+.architecture-image {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #11151b;
+}
+
+.architecture-image svg {
+  display: block;
+  width: 100%;
+  min-width: 620px;
+  height: auto;
+}
+
 ol {
   padding-left: 23px;
   color: var(--text-muted);

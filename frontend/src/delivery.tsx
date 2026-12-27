@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { authorizedFetch } from "./auth";
 import { download } from "./knowledge";
 
@@ -35,6 +35,115 @@ type Incident = {
   severity: string;
   history: { actor: string; status: string; note: string; at: number }[];
 };
+
+function wrapText(value: string, maxChars: number, maxLines = 2) {
+  const lines: string[] = [];
+  for (const word of value.trim().split(/\s+/)) {
+    if (!word) continue;
+    const last = lines.length - 1;
+    const candidate = last >= 0 ? `${lines[last]} ${word}` : word;
+    if (candidate.length <= maxChars) {
+      if (last < 0) lines.push(candidate);
+      else lines[last] = candidate;
+    } else if (lines.length < maxLines) {
+      lines.push(word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word);
+    } else {
+      lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, maxChars - 1)}…`;
+      break;
+    }
+  }
+  return lines;
+}
+
+function ArchitectureDiagram({ architecture, files, runId }: {
+  architecture: string;
+  files: { path: string; purpose: string }[];
+  runId: string;
+}) {
+  const diagram = useRef<SVGSVGElement>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState("");
+  const entryPoint = files.find((file) => file.path === "app.py") ?? files[0];
+  const modules = files.filter((file) => file !== entryPoint);
+  const rows = Math.ceil(modules.length / 2);
+  const width = 960;
+  const height = 220 + rows * 120;
+  const summary = wrapText(architecture.replace(/\s+/g, " "), 112, 2);
+  const entryPurpose = wrapText(entryPoint.purpose, 92, 2);
+
+  async function downloadPng() {
+    setDownloading(true);
+    setError("");
+    let imageUrl: string | undefined;
+    try {
+      if (!diagram.current) throw Error("Architecture preview is not available.");
+      const svg = new XMLSerializer().serializeToString(diagram.current);
+      imageUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+      const image = new Image();
+      image.src = imageUrl;
+      await image.decode();
+
+      const scale = 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const context = canvas.getContext("2d");
+      if (!context) throw Error("This browser could not create the PNG image.");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(Error("PNG export failed.")), "image/png");
+      });
+      download(`architecture-${runId}.png`, png);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+      setDownloading(false);
+    }
+  }
+
+  return <div className="architecture-preview">
+    <div className="row">
+      <div>
+        <h4>Architecture diagram</h4>
+        <p>Generated from the design summary and approved file plan.</p>
+      </div>
+      <button type="button" disabled={downloading} onClick={() => void downloadPng()}>
+        {downloading ? "Preparing PNG…" : "Download PNG"}
+      </button>
+    </div>
+    <div className="architecture-image">
+      <svg ref={diagram} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${width} ${height}`}
+        role="img" aria-label="Generated application architecture diagram">
+        <rect width={width} height={height} rx="18" fill="#11151b" />
+        <text x="36" y="46" fill="#e7edf5" fontSize="24" fontWeight="700">Application architecture</text>
+        {summary.map((line, index) =>
+          <text key={index} x="36" y={76 + index * 22} fill="#a0adbd" fontSize="14">{line}</text>)}
+        <rect x="36" y="124" width="888" height="76" rx="12" fill="#243b56" stroke="#4388dc" />
+        <text x="58" y="154" fill="#72aef2" fontSize="11" fontWeight="700" letterSpacing="1">
+          ENTRY POINT
+        </text>
+        <text x="58" y="180" fill="#f3f7fc" fontSize="17" fontWeight="700">{entryPoint.path}</text>
+        {entryPurpose.map((line, index) =>
+          <text key={index} x="300" y={158 + index * 20} fill="#d0dbea" fontSize="13">{line}</text>)}
+        {modules.map((file, index) => {
+          const x = 36 + (index % 2) * 450;
+          const y = 218 + Math.floor(index / 2) * 120;
+          const label = file.path.length > 42 ? `${file.path.slice(0, 41)}…` : file.path;
+          return <g key={file.path}>
+            <rect x={x} y={y} width="438" height="96" rx="12" fill="#1b222c" stroke="#3a485a" />
+            <circle cx={x + 24} cy={y + 25} r="5" fill="#72aef2" />
+            <text x={x + 40} y={y + 30} fill="#e7edf5" fontSize="15" fontWeight="650">{label}</text>
+            {wrapText(file.purpose, 53, 2).map((line, lineIndex) =>
+              <text key={lineIndex} x={x + 22} y={y + 58 + lineIndex * 19}
+                fill="#a0adbd" fontSize="12">{line}</text>)}
+          </g>;
+        })}
+      </svg>
+    </div>
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
+}
 
 function usePanel<T>(api: Api, path: string) {
   const [data, setData] = useState<T | null>(null);
@@ -146,6 +255,13 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
           <button type="button" onClick={() => setEditing(null)}>Cancel</button>
         </form>}
         {typeof entry?.artifact.architecture === "string" && <p>{entry.artifact.architecture}</p>}
+        {stage === "design" && typeof entry?.artifact.architecture === "string"
+          && Array.isArray(entry.artifact.file_plan) && entry.artifact.file_plan.length > 0
+          && <ArchitectureDiagram
+            architecture={entry.artifact.architecture}
+            files={entry.artifact.file_plan}
+            runId={runId}
+          />}
         {Array.isArray(entry?.artifact.findings) && <ul>{entry.artifact.findings.map((finding, index) =>
           <li key={index}>{String(finding)}</li>)}</ul>}
         {entry?.artifact.file_plan && <ul>{entry.artifact.file_plan.map((file) =>
