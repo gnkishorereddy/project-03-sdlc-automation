@@ -15,15 +15,20 @@ type Citation = {
   cell_range?: string | null;
 };
 type Hit = Citation & { text: string; score: number; scores: Record<string, number>; is_neighbor: boolean };
-type Requirement = { id: string; text: string; category: string; sources: (Citation & { evidence: string })[] };
 type Analysis = {
   findings: { id: string; kind: string; description: string; requirement_ids: string[]; status: string }[];
   notes: string[];
 };
-type Report = Analysis & {
-  requirements: Requirement[];
-  analysis_performed: boolean;
-  scope: { mode: string; chunks_processed: number; selected_document_chunks: number };
+export type RequirementDetailsData = Analysis & {
+  requirements: unknown[];
+  citations: Record<string, unknown>;
+  scope?: {
+    mode: "document" | "query";
+    query?: string | null;
+    filters: Record<string, unknown>;
+    chunks_processed: number;
+    selected_document_chunks: number;
+  } | null;
 };
 type Metrics = { precision_at_k: number; recall_at_k: number; mrr: number };
 type Evaluation = {
@@ -153,17 +158,20 @@ export function SourceInspection({ api, base, chunkId, label }: ProjectTool & { 
 export function DocumentVersions({ api, base, name }: ProjectTool & { name: string }) {
   const [versions, setVersions] = useState<Version[]>();
   const { busy, error, run } = useRequest();
-  return <>
-    <button type="button" disabled={busy} onClick={() => void run(async () =>
-      setVersions(await api(base + "/documents/" + encodeURIComponent(name) + "/versions")))}>
-      {busy ? "Loading versions…" : "Inspect versions"}
-    </button>
+  const load = () => run(async () =>
+    setVersions(await api(base + "/documents/" + encodeURIComponent(name) + "/versions")));
+  return <details onToggle={(event) => {
+    if (event.currentTarget.open && !versions && !busy && !error) void load();
+  }}>
+    <summary>Document versions</summary>
+    {busy && <p role="status">Loading versions…</p>}
     <RequestError error={error} />
+    {error && <button type="button" onClick={() => void load()}>Retry version lookup</button>}
     {versions && <ul>{versions.map((version) => <li key={version.version}>
       Version {version.version} · {version.active ? "Active" : "Archived"} · {version.chunks} chunks
       {version.content_hash && <small className="knowledge-metadata">SHA-256 {version.content_hash}</small>}
     </li>)}</ul>}
-  </>;
+  </details>;
 }
 
 export function Search({ api, base, names }: DocumentTool) {
@@ -186,7 +194,7 @@ export function Search({ api, base, names }: DocumentTool) {
         <label>Search query<input name="query" required maxLength={4000} /></label>
         <SourceFilters names={names} />
         <RetrievalControls defaultK={5} api={api} />
-        <button disabled={search.busy}>{search.busy ? "Searching…" : "Search"}</button>
+        <button disabled={search.busy || names.length === 0}>{search.busy ? "Searching…" : "Search"}</button>
       </form>
       <RequestError error={search.error} />
       {hits?.length === 0 && <p role="status">No matching chunks.</p>}
@@ -198,8 +206,8 @@ export function Search({ api, base, names }: DocumentTool) {
         <SourceInspection api={api} base={base} chunkId={hit.chunk_id} label="Inspect source metadata" />
       </article>)}
     </section>
-    <section>
-      <h2>Retrieval evaluation</h2>
+    <section><details>
+      <summary>Retrieval evaluation</summary>
       <p>Scores use the bundled labeled classroom dataset.</p>
       <form className="knowledge-grid" onSubmit={(event) => {
         event.preventDefault();
@@ -223,7 +231,7 @@ export function Search({ api, base, names }: DocumentTool) {
             <td>{metrics.precision_at_k.toFixed(4)}</td><td>{metrics.recall_at_k.toFixed(4)}</td>
             <td>{metrics.mrr.toFixed(4)}</td></tr>)}</tbody>
       </table></div>}
-    </section>
+    </details></section>
   </>;
 }
 
@@ -240,22 +248,23 @@ function downloadJson(filename: string, value: unknown) {
   download(filename, new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
 }
 
-export function ExtractRequirements({ api, base, names }: DocumentTool) {
+export function ExtractRequirements({ api, names, disabled, reextract, submit }: Omit<DocumentTool, "base"> & {
+  disabled: boolean;
+  reextract: boolean;
+  submit: (body: Record<string, unknown>) => void;
+}) {
   const [scope, setScope] = useState("document");
-  const [report, setReport] = useState<Report>();
-  const { busy, error, run } = useRequest();
-  return <section>
-    <h2>Standalone requirement extraction</h2>
+  return <details open={reextract ? undefined : true}>
+    <summary>{reextract ? "Re-extract into a new snapshot" : "Extract requirements"}</summary>
     <form onSubmit={(event) => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const queryOptions = scope === "query" ? {
         query: form.get("query"), retrieval_mode: form.get("retrieval_mode") || undefined, ...retrievalOptions(form),
       } : {};
-      setReport(undefined);
-      void run(async () => setReport(await api(base + "/requirements/extract", "POST", {
+      submit({
         mode: scope, analyze: form.has("analyze"), ...sourceOptions(form), ...queryOptions,
-      })));
+      });
     }}>
       <label>Processing scope<select value={scope} onChange={(event) => setScope(event.target.value)}>
         <option value="document">Complete documents</option><option value="query">Query</option>
@@ -265,36 +274,33 @@ export function ExtractRequirements({ api, base, names }: DocumentTool) {
       {scope === "query" && <RetrievalControls defaultK={8} api={api} />}
       <label className="knowledge-checkbox"><input name="analyze" type="checkbox" defaultChecked />
         Analyze requirements after extraction</label>
-      <button disabled={busy}>{busy ? "Working…" : "Extract requirements"}</button>
+      <button disabled={disabled}>{reextract ? "Extract into new snapshot" : "Extract requirements"}</button>
     </form>
-    <RequestError error={error} />
-    {report && <>
-      <h3>{report.requirements.length} requirements extracted</h3>
-      <p>Processed {report.scope.chunks_processed} of {report.scope.selected_document_chunks} selected chunks.</p>
-      <div className="knowledge-buttons">
-        <button type="button" disabled={busy || !report.requirements.length} onClick={() => void run(async () => {
-          const analysis = await api<Analysis>(base + "/requirements/analyze", "POST", {
-            requirements: report.requirements,
-          });
-          setReport({ ...report, findings: analysis.findings, notes: analysis.notes, analysis_performed: true });
-        })}>{report.analysis_performed ? "Analyze again" : "Analyze requirements"}</button>
-        <button type="button" onClick={() => downloadJson("requirements.json", report)}>Download report JSON</button>
-      </div>
-      {report.requirements.map((requirement) => <article key={requirement.id}>
-        <h3>{requirement.id} · {requirement.category}</h3><p>{requirement.text}</p>
-        {requirement.sources.map((source, index) => <div key={source.chunk_id + ":" + index}>
-          <blockquote>{source.evidence}</blockquote>
-          <SourceInspection api={api} base={base} chunkId={source.chunk_id} label={citationLabel(source)} />
-        </div>)}
-      </article>)}
-      <h3>Review findings</h3>
-      {!report.analysis_performed ? <p>Analysis has not been run.</p> : report.findings.length === 0
-        ? <p>No findings reported.</p> : <ul>{report.findings.map((finding) =>
-          <li key={finding.id}>{finding.kind} · {finding.requirement_ids.join(", ")} · {finding.status}
-            <p>{finding.description}</p></li>)}</ul>}
-      {report.notes.length > 0 && <ul>{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
+  </details>;
+}
+
+export function RequirementDetails({ report, analyzed }: { report: RequirementDetailsData; analyzed: boolean }) {
+  const { scope, findings = [], notes = [], requirements = [], citations = {} } = report;
+  return <>
+    {scope && <>
+      <p>{scope.mode === "document" ? "Complete documents" : `Query · ${scope.query}`}
+        {" · "}Processed {scope.chunks_processed} of {scope.selected_document_chunks} selected chunks.</p>
+      {Object.keys(scope.filters).length > 0 && <details>
+        <summary>Applied source filters</summary><pre>{JSON.stringify(scope.filters, null, 2)}</pre>
+      </details>}
     </>}
-  </section>;
+    <h3>Analysis findings</h3>
+    {!analyzed ? <p>Analysis is pending for these requirements.</p> : findings.length === 0
+      ? <p>No findings reported.</p> : <ul>{findings.map((finding) =>
+        <li key={finding.id}>{finding.kind} · {finding.requirement_ids.join(", ")}
+          <p>{finding.description}</p></li>)}</ul>}
+    {notes.length > 0 && <details><summary>Processing notes</summary>
+      <ul>{notes.map((note, index) => <li key={index}>{note}</li>)}</ul>
+    </details>}
+    {scope && <button type="button" onClick={() => downloadJson("requirements.json", {
+      requirements, findings, notes, scope, citations, analysis_performed: analyzed,
+    })}>Download report JSON</button>}
+  </>;
 }
 
 export function Exports({ path, runId, run }: { path: string; runId: string; run: unknown }) {

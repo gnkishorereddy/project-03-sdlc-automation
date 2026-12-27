@@ -17,7 +17,8 @@ from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
 from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
 from .persistence import export_path, write_json, write_text
-from .validation import AnalyzeRequest, GenerateRequest, RequirementRequest, SearchRequest, metadata_filters, retrieval_options
+from .validation import (AnalyzeRequest, GenerateFromRequirementsRequest, GenerateRequest, RequirementRequest,
+                         SearchRequest, SnapshotRevision, metadata_filters, retrieval_options)
 from .workbench import Workbench
 
 router = APIRouter(prefix="/projects", tags=["workbench"])
@@ -185,6 +186,21 @@ def submit(project: str, req: GenerateRequest):
 @router.get("/{project}/jobs")
 def jobs(project: str):
     return invoke(lambda: [service().read(p) for p in service().path(project).glob("jobs/*.json")])
+
+
+@router.post("/{project}/requirements/jobs")
+def extract_job(project: str, req: RequirementRequest):
+    return invoke(lambda: service().extraction_job(project, req))
+
+
+@router.post("/{project}/runs/{run}/requirements/analysis/jobs")
+def analysis_job(project: str, run: str, req: SnapshotRevision):
+    return invoke(lambda: service().requirement_analysis_job(project, run, req.revision))
+
+
+@router.post("/{project}/runs/{run}/generate/jobs")
+def continue_job(project: str, run: str, req: GenerateFromRequirementsRequest):
+    return invoke(lambda: service().continue_job(project, run, req))
 
 
 @router.get("/{project}/runs")

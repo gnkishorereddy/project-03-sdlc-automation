@@ -8,14 +8,132 @@ from sdlc.validation import GenerateRequest
 from sdlc.workbench_api import service
 
 
-def wait_for_ingestion(client, project, job_id):
+def wait_for_job(client, project, job_id):
     for _ in range(500):
         jobs = client.get(f"/projects/{project}/jobs").json()
         job = next(item for item in jobs if item["id"] == job_id)
-        if job["status"] in {"completed", "failed"}:
+        if job["status"] in {"completed", "failed", "interrupted"}:
             return job
         time.sleep(0.01)
-    raise AssertionError("Document ingestion job did not finish")
+    raise AssertionError("Background job did not finish")
+
+
+def test_saved_requirements_survive_restart_and_promote_without_extracting(client, monkeypatch):
+    from pathlib import Path
+
+    from sdlc import workbench_api
+    from sdlc.agents.coordinator import Coordinator
+    from sdlc.workbench import Workbench
+
+    project = client.post("/projects", json={"name": "Requirements review"}).json()["id"]
+    other = client.post("/projects", json={"name": "Separate classroom"}).json()["id"]
+    base = f"/projects/{project}"
+    with Path("sample_docs/sample_brd.md").open("rb") as source:
+        assert client.post(base + "/documents", files={"file": ("brd.md", source)}).is_success
+    response = client.post(base + "/requirements/jobs", json={"mode": "document", "analyze": False})
+    assert response.is_success, response.text
+    extraction = wait_for_job(client, project, response.json()["id"])
+    assert extraction["status"] == "completed", extraction
+    run_id = extraction["run_id"]
+    path = base + f"/runs/{run_id}"
+    initial = client.get(path).json()
+    assert initial["requirements_only"] and not initial["run"]["stories"]
+    assert initial["run"]["scope"]["mode"] == "document"
+    assert initial["run"]["citations"] and not initial["extraction"]["analysis_performed"]
+    assert client.get(f"/projects/{other}/runs/{run_id}").status_code == 404
+    assert client.post(f"/projects/{other}/runs/{run_id}/generate/jobs", json={"revision": 1}).status_code == 404
+
+    original = service()
+    original.executor.shutdown(wait=True)
+    original.coordinator(project).store.close()
+    restarted = Workbench(original.settings)
+    monkeypatch.setitem(workbench_api._services, str(restarted.settings.data_dir.resolve()), restarted)
+    assert client.get(path).json() == initial
+    assert client.get(base + "/runs").json()[0]["requirements_only"] is True
+
+    first, second = initial["run"]["requirements"][:2]
+    for requirement in (first, second):
+        assert client.post(path + "/decisions", json={
+            "kind": "requirements", "artifact_id": requirement["id"], "decision": "approved",
+            "revision": 1, "actor": "Teacher", "comment": "",
+        }).is_success
+    edited = client.put(path + f"/artifacts/requirements/{first['id']}", json={
+        "payload": {"text": first["text"] + " Confirmed by reviewer."}, "revision": 1, "actor": "Teacher",
+    }).json()
+    approval_key = f"requirements:{second['id']}"
+    assert set(edited["approvals"]) == {approval_key}
+    assert edited["run"]["requirements"][0]["sources"] == first["sources"]
+
+    def must_not_extract(*args, **kwargs):
+        pytest.fail("Continuing a saved snapshot must not invoke requirement extraction")
+
+    monkeypatch.setattr(Coordinator, "extract_requirements", must_not_extract)
+    analysis = client.post(path + "/requirements/analysis/jobs", json={"revision": edited["revision"]})
+    assert analysis.is_success, analysis.text
+    assert wait_for_job(client, project, analysis.json()["id"])["status"] == "completed"
+    reviewed = client.get(path).json()
+    assert reviewed["extraction"]["analysis_performed"]
+    assert reviewed["approvals"] == edited["approvals"]
+    assert reviewed["run"]["requirements"] == edited["run"]["requirements"]
+
+    response = client.post(path + "/generate/jobs", json={"revision": reviewed["revision"], "max_stories": 2})
+    assert response.is_success, response.text
+    generated = wait_for_job(client, project, response.json()["id"])
+    assert generated["status"] == "completed", generated
+    assert generated["run_id"] == run_id
+    complete = client.get(path).json()
+    assert not complete["requirements_only"]
+    assert complete["run"]["stories"] and complete["run"]["test_cases"]
+    for key in ("requirements", "citations", "scope"):
+        assert complete["run"][key] == reviewed["run"][key]
+    assert complete["approvals"] == reviewed["approvals"]
+    assert complete["versions"][approval_key] == reviewed["versions"][approval_key]
+    assert client.post(path + "/generate/jobs", json={"revision": complete["revision"]}).status_code == 409
+    assert client.get(path).json() == complete
+    restarted.executor.shutdown(wait=True)
+    restarted.coordinator(project).store.close()
+
+
+def test_query_snapshot_checks_source_scope_and_reextraction_keeps_prior_approval(client):
+    project = client.post("/projects", json={"name": "Source scope"}).json()["id"]
+    base = f"/projects/{project}"
+    source = b"# Library\n\nFR-1: The library system must record each returned book."
+    assert client.post(base + "/documents", files={"file": ("library.md", source)}).is_success
+    request = {"mode": "query", "query": "returned book", "retrieval_mode": "keyword", "doc": "library.md"}
+    response = client.post(base + "/requirements/jobs", json=request)
+    assert response.is_success, response.text
+    job = wait_for_job(client, project, response.json()["id"])
+    assert job["status"] == "completed", job
+    path = base + "/runs/" + job["run_id"]
+    state = client.get(path).json()
+    assert state["run"]["scope"]["query"] == request["query"]
+    requirement = state["run"]["requirements"][0]
+    approve = {"kind": "requirements", "artifact_id": requirement["id"], "decision": "approved",
+               "revision": 1, "actor": "Teacher", "comment": ""}
+    before = client.post(path + "/decisions", json=approve).json()
+
+    assert client.post(base + "/documents", files={"file": ("unrelated.md", source)}).is_success
+    assert client.get(path + "/impact").json()["extraction_stale"] is False
+    assert client.post(path + "/generate/jobs", json={"revision": 1, "query": "different scope"}).status_code == 422
+
+    assert client.post(base + "/documents", files={"file": (
+        "library.md", source.replace(b"each returned book", b"each returned book by its ID"),
+    )}).is_success
+    impact = client.get(path + "/impact").json()
+    assert impact["extraction_stale"] and impact["requirement_ids"] == [requirement["id"]]
+    assert client.post(path + "/generate/jobs", json={"revision": 1}).status_code == 409
+    assert client.post(path + "/decisions", json=approve).status_code == 409
+    archived = client.get(base + "/sources/" + requirement["sources"][0]["chunk_id"]).json()
+    assert archived["metadata"]["version"] == 1
+
+    fresh = client.post(base + "/requirements/jobs", json=request)
+    assert wait_for_job(client, project, fresh.json()["id"])["run_id"] != job["run_id"]
+    assert client.get(path).json() == before
+
+    invalid = client.post(base + "/requirements/jobs", json={"mode": "document", "doc": "missing.md"})
+    failed = wait_for_job(client, project, invalid.json()["id"])
+    assert failed["status"] == "failed" and failed["failed_stage"] == "selecting sources"
+    assert len(client.get(base + "/runs").json()) == 2
 
 
 def test_project_knowledge_workflow(client):
@@ -107,7 +225,7 @@ def test_async_document_ingestion_persists_real_stages_and_index_result(client):
     assert response.status_code == 202, response.text
     submitted = response.json()
     assert submitted["kind"] == "ingestion"
-    job = wait_for_ingestion(client, project, submitted["id"])
+    job = wait_for_job(client, project, submitted["id"])
     assert job["status"] == "completed", job
     assert [event["stage"] for event in job["events"]] == [
         "uploading", "parsing", "chunking", "embedding_generation",
@@ -142,7 +260,7 @@ def test_failed_async_ingestion_keeps_previous_document_ready(client, monkeypatc
         files={"file": (name, b"invalid replacement")},
     )
     assert response.status_code == 202, response.text
-    job = wait_for_ingestion(client, project, response.json()["id"])
+    job = wait_for_job(client, project, response.json()["id"])
     assert job["status"] == "failed"
     assert job["stage"] == "failed" and job["failed_stage"] == "parsing"
     assert "Unsupported document content" in job["error"]

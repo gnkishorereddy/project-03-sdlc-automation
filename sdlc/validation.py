@@ -77,6 +77,16 @@ class GenerateRequest(ProcessingRequest):
     max_refine_rounds: Rounds = 2
 
 
+class SnapshotRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: Positive
+
+
+class GenerateFromRequirementsRequest(SnapshotRevision):
+    max_stories: StoryLimit = 8
+    max_refine_rounds: Rounds = 2
+
+
 class RequirementRequest(ProcessingRequest):
     mode: Literal["query", "document"] = "document"
     analyze: Annotated[bool, Field(strict=True)] = True

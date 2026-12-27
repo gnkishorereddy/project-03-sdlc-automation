@@ -1,11 +1,12 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import { ProtectedRoute, authorizedFetch } from "./auth";
 import { Delivery, Incidents } from "./delivery";
-import { DocumentVersions, Exports, ExtractRequirements, Feedback, Search, SourceInspection } from "./knowledge";
+import { DocumentVersions, Exports, ExtractRequirements, Feedback, RequirementDetails, Search, SourceInspection } from "./knowledge";
+import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
-type RunSummary = { run_id: string; query: string };
+type RunSummary = { run_id: string; query: string; requirements_only?: boolean };
 type IngestionResult = {
   document: string;
   doc_type: string;
@@ -47,7 +48,7 @@ type Project = {
   settings: { integration_mode: string };
 };
 type State = {
-  run: {
+  run: RequirementDetailsData & {
     run_id: string;
     requirements: Artifact[];
     stories: Artifact[];
@@ -57,6 +58,8 @@ type State = {
     [key: string]: unknown;
   };
   revision: number;
+  requirements_only?: boolean;
+  extraction?: { analysis_performed: boolean };
   approvals: Record<string, { action: string }>;
   versions: Record<string, number>;
   history: unknown[];
@@ -66,8 +69,6 @@ type State = {
 };
 const tabs = [
   "Documents",
-  "Search",
-  "Extract",
   "Requirements",
   "Stories",
   "Tests",
@@ -83,8 +84,6 @@ const tabs = [
 type Tab = typeof tabs[number];
 const tabIcons: Record<Tab, string> = {
   Documents: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
-  Search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z M15 15l5 5",
-  Extract: "M4 4h16l-6 7v7l-4 2v-9z",
   Requirements: "M4 6h3 M10 6h10 M4 12h3 M10 12h10 M4 18h3 M10 18h10",
   Stories: "M12 6a6 6 0 0 0-5-2H3v14h4a6 6 0 0 1 5 2 6 6 0 0 1 5-2h4V4h-4a6 6 0 0 0-5 2z M12 6v14",
   Tests: "M9 3h6 M10 3v6l-6 9a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3 M7 14h10",
@@ -112,6 +111,8 @@ const artifactTab: Partial<Record<Tab, ArtifactKind>> = {
 function artifactStatus(snapshot: State, kind: ArtifactKind, id: string) {
   return snapshot.approvals[kind + ":" + id]?.action || "draft";
 }
+
+const isActive = (job: Job) => job.status === "queued" || job.status === "running";
 
 async function api<T>(
   path: string,
@@ -257,14 +258,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   useEffect(() => {
     localStorage.setItem("sdlc-sidebar-collapsed", String(sidebarCollapsed));
   }, [sidebarCollapsed]);
-  useEffect(() => {
-    const timer = setInterval(() => setClock(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
   const [projects, setProjects] = useState<Project[]>([]),
     [project, setProject] = useState(""),
     [name, setName] = useState(""),
-    [tab, setTab] = useState<Tab>("Documents");
+    [tab, setTab] = useState<Tab>(() => {
+      const saved = localStorage.getItem("sdlc-tab");
+      return tabs.find((item) => item === saved) ?? "Documents";
+    });
   const [runs, setRuns] = useState<RunSummary[]>([]),
     [runId, setRunId] = useState(""),
     [state, setState] = useState<State | null>(null);
@@ -277,12 +277,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [comment, setComment] = useState(""),
     [query, setQuery] = useState(""),
     [maxStories, setMax] = useState(8),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<Artifact | null>(null),
-    [impact, setImpact] = useState<unknown>(null),
+    [impact, setImpact] = useState<{ extraction_stale?: boolean } | null>(null),
     [mode, setMode] = useState("mock");
-  const context = useRef("");
-  context.current = project + ":" + runId;
+  const context = useRef({ project: "", run: "" });
+  const snapshotRequest = useRef(0);
   const settingsDirty = useRef(false);
   const submittedJob = useRef<string | null>(null);
   const [editRevision, setEditRevision] = useState(0);
@@ -291,38 +292,66 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const kind = artifactTab[tab] ?? "stories";
   const selectedProject = projects.find((item) => item.id === project);
   const hasDocuments = Object.keys(documents).length > 0;
+  const extractionStale = impact?.extraction_stale === true;
+  const workflowJobActive = jobs.some((job) => job.kind !== "ingestion" && isActive(job));
+  const pollingIds = jobs.filter(isActive).map((job) => job.id).sort().join(",");
+  const ingestionActive = [...pendingUploads, ...jobs].some((job) => job.kind === "ingestion" && isActive(job));
   const needsManualReview = state?.semantic_review.method === "review_incomplete";
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
   }, [theme]);
-  async function refresh() {
+  useEffect(() => { localStorage.setItem("sdlc-tab", tab); }, [tab]);
+  useEffect(() => {
+    if (!ingestionActive) return;
+    setClock(Date.now());
+    const timer = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ingestionActive]);
+  const selectRun = useCallback((id: string) => {
+    const currentProject = context.current.project;
+    context.current = { project: currentProject, run: id };
+    if (currentProject) localStorage.setItem("sdlc-run-" + currentProject, id);
+    setRunId(id);
+    setState(null);
+    setImpact(null);
+    setEditing(null);
+  }, []);
+  const loadSnapshot = useCallback(async (id: string) => {
+    const selection = context.current;
+    const request = ++snapshotRequest.current;
+    const path = base + "/runs/" + id;
+    const [snapshot, changes] = await Promise.all([api<State>(path), api<NonNullable<typeof impact>>(path + "/impact")]);
+    if (context.current !== selection || snapshotRequest.current !== request) return;
+    setState(snapshot);
+    setImpact(changes);
+  }, [base]);
+  const refresh = useCallback(async (polledJobs?: Job[]) => {
     if (!project) return;
-    const selection = project + ":" + runId;
     const [nextDocuments, nextRuns, nextJobs, settings] = await Promise.all([
       api<Record<string, DocumentInfo>>(base + "/documents"),
-      api<typeof runs>(base + "/runs"),
-      api<typeof jobs>(base + "/jobs"),
+      api<RunSummary[]>(base + "/runs"),
+      polledJobs ?? api<Job[]>(base + "/jobs"),
       api<Project>(base + "/settings"),
     ]);
-    if (context.current !== selection) return;
+    if (context.current.project !== project) return;
     setDocuments(nextDocuments);
     setRuns(nextRuns);
     setJobs(nextJobs);
     if (!settingsDirty.current) setMode(settings.settings.integration_mode);
-    const completed = nextJobs.find(
-      (job) => job.id === submittedJob.current && job.status === "completed",
-    );
-    const id = completed?.run_id || runId || nextRuns.at(-1)?.run_id;
-    if (completed) submittedJob.current = null;
-    if (!id) return;
-    setRunId(id);
-    const snapshot = await api<State>(base + "/runs/" + id);
-    const changes = await api(base + "/runs/" + id + "/impact");
-    if (context.current !== selection) return;
-    setState(snapshot);
-    setImpact(changes);
-  }
+    const submitted = nextJobs.find((job) => job.id === submittedJob.current && !isActive(job));
+    if (submitted) {
+      submittedJob.current = null;
+      sessionStorage.removeItem("sdlc-job-" + project);
+    }
+    const current = context.current.run;
+    const stored = localStorage.getItem("sdlc-run-" + project);
+    const existing = (id: string | null) => nextRuns.some((item) => item.run_id === id) ? id : undefined;
+    const id = (submitted?.status === "completed" && submitted.run_id) ||
+      existing(current) || existing(stored) || nextRuns.at(-1)?.run_id;
+    if (id && id !== current) selectRun(id);
+    else if (id) await loadSnapshot(id);
+  }, [base, project, selectRun, loadSnapshot]);
   async function action(fn: () => Promise<unknown>, refreshAfter = true) {
     setError("");
     setBusy(true);
@@ -337,24 +366,53 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   }
   useEffect(() => {
     api<Project[]>("/projects")
-      .then(setProjects)
+      .then((items) => {
+        setProjects(items);
+        const saved = localStorage.getItem("sdlc-project");
+        if (saved && items.some((item) => item.id === saved) && !context.current.project) selectProject(saved);
+      })
       .catch((e) => setError(String(e)));
   }, []);
   useEffect(() => {
-    setState(null);
-    setEditing(null);
-    const selection = project + ":" + runId;
-    const poll = () => void refresh().catch((e) => {
+    void refresh().catch((e) => {
+      if (context.current.project === project) setError(String(e));
+    });
+  }, [project, refresh]);
+  useEffect(() => {
+    if (!runId) return;
+    const selection = context.current;
+    void loadSnapshot(runId).catch((e) => {
       if (context.current === selection) setError(String(e));
     });
-    poll();
-    const timer = setInterval(poll, 2000);
-    return () => clearInterval(timer);
-  }, [project, runId]);
+  }, [runId, loadSnapshot]);
+  useEffect(() => {
+    if (!project || !pollingIds || uploading) return;
+    const activeIds = new Set(pollingIds.split(","));
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const latest = await api<Job[]>(base + "/jobs");
+        if (stopped) return;
+        if (latest.some((job) => activeIds.has(job.id) && !isActive(job))) {
+          await refresh(latest);
+        } else {
+          setJobs(latest);
+          timer = setTimeout(poll, 1500);
+        }
+      } catch (e) {
+        if (!stopped) setError(String(e));
+      }
+    }
+    timer = setTimeout(poll, 1500);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [base, project, pollingIds, refresh, uploading]);
   function selectProject(id: string) {
-    context.current = id + ":";
+    context.current = { project: id, run: "" };
+    if (id) localStorage.setItem("sdlc-project", id);
+    else localStorage.removeItem("sdlc-project");
     settingsDirty.current = false;
-    submittedJob.current = null;
+    submittedJob.current = id ? sessionStorage.getItem("sdlc-job-" + id) : null;
     setProject(id);
     setRunId("");
     setRuns([]);
@@ -370,6 +428,14 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       const p = await api<Project>("/projects", "POST", { name });
       setProjects(await api<Project[]>("/projects"));
       selectProject(p.id);
+    }, false);
+  }
+  function submitJob(path: string, body: Record<string, unknown>) {
+    void action(async () => {
+      const job = await api<Job>(path, "POST", body);
+      submittedJob.current = job.id;
+      sessionStorage.setItem("sdlc-job-" + project, job.id);
+      setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]);
     });
   }
   async function deleteProject() {
@@ -402,6 +468,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     if (!files.length) return;
     setError("");
     setBusy(true);
+    setUploading(true);
     const failed: string[] = [];
     async function waitForIngestionJob(id: string) {
       while (true) {
@@ -463,6 +530,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
         failed.push(String(error));
       }
     } finally {
+      setUploading(false);
       setBusy(false);
     }
     setError(failed.join("\n"));
@@ -588,11 +656,11 @@ function App({ username, logout }: { username: string; logout: () => void }) {
           </div>
           <label>
             Workflow snapshot
-            <select value={runId} onChange={(e) => setRunId(e.target.value)}>
+            <select value={runId} onChange={(e) => selectRun(e.target.value)}>
               <option value="">Select run</option>
               {runs.map((r) => (
                 <option key={r.run_id} value={r.run_id}>
-                  {r.query} · {r.run_id.slice(0, 8)}
+                  {r.requirements_only ? "Requirements · " : ""}{r.query} · {r.run_id.slice(0, 8)}
                 </option>
               ))}
             </select>
@@ -615,42 +683,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
           </section>
         ) : (
           <>
-            <section className="toolbar">
-              <input
-                aria-label="Generation query"
-                placeholder="Optional query; empty processes complete documents"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              <label>
-                Story limit
-                <input
-                  type="number"
-                  min="1"
-                  max="20"
-                  value={maxStories}
-                  onChange={(e) => setMax(Number(e.target.value))}
-                />
-              </label>
-              <button
-                disabled={busy || !hasDocuments}
-                onClick={() =>
-                  void action(() =>
-                    api<{ id: string }>(base + "/jobs", "POST", {
-                      mode: query ? "query" : "document",
-                      ...(query ? { query } : {}),
-                      max_stories: maxStories,
-                      max_refine_rounds: 2,
-                    }).then((job) => {
-                      submittedJob.current = job.id;
-                    }),
-                  )
-                }
-              >
-                Generate workflow
-              </button>
-              {!hasDocuments && <small>Upload a document in Documents to enable generation.</small>}
-            </section>
             {needsManualReview && tab !== "Traceability" && (
               <section className="review-notice" role="status">
                 <strong>Needs manual review</strong>
@@ -667,15 +699,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 ),
               )
               .map((j) => (
-                <section key={j.id}>
+                <section key={j.id} aria-live="polite">
                   <strong>
-                    {j.status}: {j.stage}
+                    {j.kind === "extraction" ? "Requirement extraction" : j.kind === "analysis"
+                      ? "Requirement analysis" : "Workflow generation"} · {j.status}
                   </strong>
+                  <p>{j.failed_stage ?? j.stage}</p>
                   <progress value={j.progress} max="100" />
                   {j.error && <p>{j.error}</p>}
                 </section>
               ))}
-            {tab === "Documents" && (
+            {tab === "Documents" && (<>
               <section>
                 <h2>Project knowledge base</h2>
                 <p>
@@ -731,6 +765,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                   </select></label>
                   <button disabled={busy}>Upload documents</button>
                 </form>
+              </section>
+              <Search key={base} api={api} base={base} names={Object.keys(documents)} />
+              {Object.entries(documents).length > 0 && <section>
+                <h2>Indexed documents</h2>
                 {Object.entries(documents).map(([name, details]) => {
                   const ingestion = ingestionJobs
                     .filter((job) => job.result?.document === name
@@ -760,7 +798,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           ...(result ? { ingestion: result } : {}),
                         }, null, 2)}</pre>
                       </details>
-                      <DocumentVersions key={base + name} api={api} base={base} name={name} />
+                      <DocumentVersions key={base + name + details.version} api={api} base={base} name={name} />
                       <button
                         onClick={() =>
                           void action(() =>
@@ -776,11 +814,59 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                     </article>
                   );
                 })}
+              </section>}
+            </>)}
+            {tab === "Requirements" && (
+              <section>
+                {extractionStale && <p className="error" role="status">
+                  Source versions or extraction scope changed. Extract into a new snapshot to continue.
+                </p>}
+                {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true} />}
+                {state?.requirements_only && (
+                  <div className="knowledge-buttons">
+                    <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length}
+                      onClick={() => submitJob(runBase + "/requirements/analysis/jobs", { revision: state.revision })}>
+                      {state.extraction?.analysis_performed ? "Analyze again" : "Analyze requirements"}
+                    </button>
+                    <label>Story limit
+                      <input type="number" min="1" max="20" value={maxStories}
+                        onChange={(event) => setMax(Number(event.target.value))} />
+                    </label>
+                    <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length
+                      || maxStories < 1 || maxStories > 20}
+                      onClick={() => submitJob(runBase + "/generate/jobs", { revision: state.revision, max_stories: maxStories })}>
+                      Generate stories and tests
+                    </button>
+                  </div>
+                )}
+                <ExtractRequirements key={base} api={api} names={Object.keys(documents)}
+                  disabled={busy || workflowJobActive || !hasDocuments} reextract={!!state}
+                  submit={(body) => submitJob(base + "/requirements/jobs", body)} />
+                <details>
+                  <summary>Generate full workflow from documents</summary>
+                  <form className="knowledge-grid" onSubmit={(event) => {
+                    event.preventDefault();
+                    const text = query.trim();
+                    submitJob(base + "/jobs", {
+                      mode: text ? "query" : "document", ...(text ? { query: text } : {}),
+                      max_stories: maxStories, max_refine_rounds: 2,
+                    });
+                  }}>
+                    <label>Optional query
+                      <input placeholder="Blank processes complete documents" value={query} maxLength={4000}
+                        onChange={(event) => setQuery(event.target.value)} />
+                    </label>
+                    <label>Story limit
+                      <input type="number" min="1" max="20" required value={maxStories}
+                        onChange={(event) => setMax(Number(event.target.value))} />
+                    </label>
+                    <button disabled={busy || workflowJobActive || !hasDocuments}>Generate workflow</button>
+                  </form>
+                </details>
+                {!hasDocuments && <small>Upload a source document in Documents to start.</small>}
               </section>
             )}
-            {tab === "Search" && <Search key={base} api={api} base={base} names={Object.keys(documents)} />}
-            {tab === "Extract" && <ExtractRequirements key={base} api={api} base={base} names={Object.keys(documents)} />}
-            {!state && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "History", "Exports"].includes(tab)) && (
+            {!state && tab !== "Requirements" && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "History", "Exports"].includes(tab)) && (
               <section>
                 Generate a workflow to review requirements, stories and tests.
               </section>
@@ -789,13 +875,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               <>
                 <div className="stats">
                   <span>Snapshot revision {state.revision}</span>
-                  <span>
+                  {!state.requirements_only && <span>
                     Mapped criterion coverage {state.run.coverage.percent}%
-                  </span>
+                  </span>}
                   <span>{artifacts(kind).length} artifacts</span>
                 </div>
                 {artifacts(kind).map((a) => {
-                  const status = artifactStatus(state, kind, a.id);
+                  const status = extractionStale && kind === "requirements" ? "stale" : artifactStatus(state, kind, a.id);
                   return (
                     <article key={a.id}>
                       <div className="row">
@@ -806,6 +892,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       </div>
                       <small>
                         {a.id} ? version {state.versions[kind + ":" + a.id]}
+                        {typeof a.category === "string" && ` · ${a.category.replaceAll("_", " ")}`}
                       </small>
                       {a.i_want !== undefined && (
                         <p>
@@ -841,9 +928,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         </pre>
                         {Array.isArray(a.sources) && a.sources.map((source, index) => {
                           const chunkId = typeof source === "string" ? source : source?.chunk_id;
-                          return typeof chunkId === "string" &&
-                            <SourceInspection key={base + chunkId + ":" + index}
-                              api={api} base={base} chunkId={chunkId} />;
+                          return typeof chunkId === "string" && <div key={base + chunkId + ":" + index}>
+                            {typeof source?.evidence === "string" && <blockquote>{source.evidence}</blockquote>}
+                            <SourceInspection api={api} base={base} chunkId={chunkId} />
+                          </div>;
                         })}
                       </details>
                       <div className="actions">
@@ -856,6 +944,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           Edit
                         </button>
                         <button
+                          disabled={busy || (extractionStale && kind === "requirements")}
                           onClick={() => void decide(kind, a, "approved")}
                         >
                           Approve
@@ -865,7 +954,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         >
                           Reject
                         </button>
-                        <button
+                        {!state.requirements_only && <button
                           onClick={() =>
                             void action(() =>
                               api(runBase + "/regenerate", "POST", {
@@ -880,7 +969,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           }
                         >
                           Regenerate selected artifact
-                        </button>
+                        </button>}
                       </div>
                     </article>
                   );
@@ -891,9 +980,20 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               <section className="editor">
                 <h2>Edit artifact</h2>
                 <p>
-                  Saving clears approvals and semantic review. Changing criteria
-                  removes stale tests; regenerate them after editing.
+                  {state?.requirements_only
+                    ? "Saving an edited requirement clears its approval and analysis findings."
+                    : "Saving clears approvals and semantic review. Changing criteria removes stale tests."}
                 </p>
+                {typeof editing.category === "string" && <label>
+                  Category
+                  <select value={editing.category}
+                    onChange={(event) => setEditing({ ...editing, category: event.target.value })}>
+                    <option value="functional">Functional</option>
+                    <option value="non_functional">Non-functional</option>
+                    <option value="business_rule">Business rule</option>
+                    <option value="constraint">Constraint</option>
+                  </select>
+                </label>}
                 {Object.entries(editing)
                   .filter(
                     ([key, value]) =>
@@ -1005,7 +1105,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </label>
                 {artifactKinds.flatMap((k) =>
                   artifacts(k).map((a) => {
-                    const status = artifactStatus(state, k, a.id);
+                    const status = extractionStale && k === "requirements" ? "stale" : artifactStatus(state, k, a.id);
                     return (
                       <article key={k + a.id}>
                         <strong>
@@ -1014,7 +1114,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         <p className={`status-text status-${status}`}>
                           {status}
                         </p>
-                        <button onClick={() => void decide(k, a, "approved")}>
+                        <button disabled={busy || (extractionStale && k === "requirements")}
+                          onClick={() => void decide(k, a, "approved")}>
                           Approve current version
                         </button>
                         <button onClick={() => void decide(k, a, "rejected")}>

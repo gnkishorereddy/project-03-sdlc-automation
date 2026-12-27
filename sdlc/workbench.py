@@ -22,9 +22,10 @@ from .agents.requirements import requirement_context
 from .coverage import compute_coverage, compute_requirement_coverage
 from .integrations.factory import get_connector
 from .memory import ShortTermMemory
-from .models import RunResult, acceptance_criterion_ids
+from .models import RequirementReport, RunResult, acceptance_criterion_ids
 from .persistence import identifier, write_json, read_json
 from .telemetry import current
+from .validation import GenerateRequest, RequirementRequest, metadata_filters, retrieval_options
 
 KINDS = ("requirements", "stories", "test_cases")
 ACTIVE_JOB_STATUSES = {"queued", "running"}
@@ -116,34 +117,165 @@ class Workbench:
 
     def runs(self, project):
         return sorted([dict(run_id=s["run"]["run_id"], query=s["run"]["query"], revision=s["revision"],
-                     created=s["created"]) for s in (self.read(p) for p in self.path(project).glob("artifacts/*.json"))], key=lambda row: row["created"])
+                     created=s["created"], requirements_only=s.get("requirements_only", False))
+                     for s in (self.read(p) for p in self.path(project).glob("artifacts/*.json"))], key=lambda row: row["created"])
 
-    def generate(self, project, request, progress=lambda stage: None):
+    @staticmethod
+    def _new_snapshot(run):
+        return dict(run=run.model_dump(), revision=1, created=time.time(), approvals={}, versions={
+            f"{kind}:{artifact.id}": 1 for kind in KINDS for artifact in getattr(run, kind)
+        }, history=[], semantic_review={}, publications=[], metrics={})
+
+    def generate(self, project, request, progress=lambda stage: None, *, existing=None):
         with self.project_lock(project):
             metrics = []
             token = current.set(metrics)
             started = time.perf_counter()
             try:
-                progress("extracting requirements, generating and refining artifacts")
-                from .validation import metadata_filters, retrieval_options
+                progress("generating stories and tests from saved requirements" if existing else
+                         "extracting requirements, generating and refining artifacts")
                 coordinator = self.coordinator(project)
+                report = None
+                run_id = None
+                if existing is not None:
+                    saved = RunResult.model_validate(existing["run"])
+                    report = RequirementReport(
+                        requirements=saved.requirements, findings=saved.findings, notes=saved.notes,
+                        citations=saved.citations, scope=saved.scope,
+                        analysis_performed=existing["extraction"]["analysis_performed"],
+                    )
+                    run_id = saved.run_id
                 run = coordinator.run(request.query, request.max_stories, request.k,
-                    metadata_filters(request), request.max_refine_rounds, request.mode, retrieval_options(request))
+                    metadata_filters(request), request.max_refine_rounds, request.mode, retrieval_options(request),
+                    report=report, run_id=run_id)
                 progress("quality review")
                 review = QualityReviewAgent(coordinator.llm, ShortTermMemory(), coordinator.long).run(
                     run, allow_incomplete=True,
                 )
-                state = dict(run=run.model_dump(), revision=1, created=time.time(), approvals={}, versions={}, history=[],
-                             semantic_review=review, publications=[], metrics=dict(calls=metrics, token_counts="estimated", provider=self.settings.llm_provider, prompt_version="2",
-                             latency_seconds=round(time.perf_counter() - started, 3)))
-                for kind in KINDS:
-                    for artifact in state["run"][kind]:
-                        state["versions"][kind + ":" + artifact["id"]] = 1
+                state = self._new_snapshot(run)
+                if existing is not None:
+                    state.update(existing, run=run.model_dump(), requirements_only=False,
+                                 revision=existing["revision"] + 1)
+                    for kind in ("stories", "test_cases"):
+                        for artifact in state["run"][kind]:
+                            state["versions"][f"{kind}:{artifact['id']}"] = 1
+                    state["history"].append({"action": "generate_from_requirements", "time": time.time(),
+                                             "revision": state["revision"]})
+                state.update(semantic_review=review, metrics=dict(
+                    calls=metrics, token_counts="estimated", provider=self.settings.llm_provider,
+                    prompt_version="2", latency_seconds=round(time.perf_counter() - started, 3),
+                ))
                 self.save(project, state)
                 progress("completed")
                 return state
             finally:
                 current.reset(token)
+
+    @staticmethod
+    def _source_signature(coordinator, request):
+        chunks = coordinator.store.all_chunks(metadata_filters(request))
+        sources = sorted((item.id, item.metadata.get("version"), item.metadata.get("content_hash")) for item in chunks)
+        return hashlib.sha256(json.dumps(sources).encode()).hexdigest()
+
+    def extraction_job(self, project, request):
+        with self.project_lock(project):
+            if not self.coordinator(project).store.docs():
+                raise ValueError("Upload a document before extracting requirements.")
+
+            def extract(progress):
+                with self.project_lock(project):
+                    coordinator = self.coordinator(project)
+                    stages = {"selecting sources": 10, "extracting requirements": 30,
+                              "analyzing requirements": 70}
+                    report = coordinator.extract_requirements(
+                        request.query, request.k, metadata_filters(request), request.mode, request.analyze,
+                        retrieval_options(request), progress=lambda stage: progress(stage, stages[stage]),
+                    )
+                    progress("saving requirements", 90)
+                    run = RunResult(
+                        run_id=uuid.uuid4().hex, query=request.query or "Complete selected documents",
+                        requirements=report.requirements, findings=report.findings, citations=report.citations,
+                        notes=report.notes, scope=report.scope, stories=[], test_cases=[],
+                        coverage=compute_coverage([], []),
+                        requirement_coverage=compute_requirement_coverage(report.requirements, [], []),
+                    )
+                    state = self._new_snapshot(run)
+                    state.update(requirements_only=True, extraction={
+                        "request": request.model_dump(),
+                        "source_signature": self._source_signature(coordinator, request),
+                        "analysis_performed": report.analysis_performed,
+                    })
+                    self.save(project, state)
+                    return state
+
+            return self._submit_background_job(
+                project, "extraction", extract, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+            )
+
+    def _saved_extraction(self, project, state):
+        extraction = state["extraction"]
+        request = RequirementRequest.model_validate(extraction["request"])
+        scope = state["run"]["scope"]
+        if (not scope or scope["mode"] != request.mode or scope["query"] != request.query
+                or scope["filters"] != metadata_filters(request)
+                or extraction["source_signature"] != self._source_signature(self.coordinator(project), request)):
+            raise ValueError("Source versions or extraction scope changed. Extract requirements into a new snapshot.")
+        return request
+
+    def _requirement_snapshot(self, project, run_id, revision):
+        state = self.state(project, run_id)
+        if state["revision"] != revision:
+            raise ValueError("Revision conflict; reload the snapshot before retrying.")
+        if not state.get("requirements_only") or state["run"]["stories"] or state["run"]["test_cases"]:
+            raise ValueError("This operation requires a requirement-only snapshot.")
+        if not state["run"]["requirements"]:
+            raise ValueError("The snapshot has no extracted requirements.")
+        return state, self._saved_extraction(project, state)
+
+    def continue_job(self, project, run_id, options):
+        with self.project_lock(project):
+            self._requirement_snapshot(project, run_id, options.revision)
+
+            def generate(progress):
+                with self.project_lock(project):
+                    state, extraction = self._requirement_snapshot(project, run_id, options.revision)
+                    request = GenerateRequest(
+                        **extraction.model_dump(exclude={"analyze"}), max_stories=options.max_stories,
+                        max_refine_rounds=options.max_refine_rounds,
+                    )
+                    return self.generate(project, request, lambda stage: progress(
+                        stage, {"quality review": 85, "completed": 100}.get(stage, 40),
+                    ), existing=state)
+
+            return self._submit_background_job(
+                project, "generation", generate, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+            )
+
+    def requirement_analysis_job(self, project, run_id, revision):
+        with self.project_lock(project):
+            self._requirement_snapshot(project, run_id, revision)
+
+            def analyze(progress):
+                with self.project_lock(project):
+                    state, _ = self._requirement_snapshot(project, run_id, revision)
+                    progress("analyzing requirements", 30)
+                    run = RunResult.model_validate(state["run"])
+                    analysis = self.coordinator(project).analyze_requirements(run.requirements)
+                    run.findings = analysis["findings"]
+                    run.notes = list(dict.fromkeys([
+                        *(note for note in run.notes if note != "Requirement analysis was skipped."),
+                        *analysis["notes"],
+                    ]))
+                    state.update(run=run.model_dump(), revision=state["revision"] + 1)
+                    state["extraction"]["analysis_performed"] = True
+                    state["history"].append({"action": "analyze_requirements", "time": time.time()})
+                    progress("saving analysis", 90)
+                    self.save(project, state)
+                    return state
+
+            return self._submit_background_job(
+                project, "analysis", analyze, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+            )
 
     def job(self, project, request):
         with self.project_lock(project):
@@ -312,9 +444,16 @@ class Workbench:
         for req in state["run"]["requirements"]:
             if any(s["doc"] not in docs or s.get("version") != docs[s["doc"]]["version"] for s in req["sources"]):
                 changed.append(req["id"])
+        stale = False
+        if state.get("requirements_only"):
+            try:
+                self._saved_extraction(project, state)
+            except ValueError:
+                stale = True
+                changed = [req["id"] for req in state["run"]["requirements"]]
         stories = [s["id"] for s in state["run"]["stories"] if set(s["requirement_ids"]).intersection(changed)]
         cases = [c["id"] for c in state["run"]["test_cases"] if c["story_id"] in stories]
-        return dict(requirement_ids=changed, story_ids=stories, test_case_ids=cases,
+        return dict(requirement_ids=changed, story_ids=stories, test_case_ids=cases, extraction_stale=stale,
                     note="Changed or deleted source versions invalidate downstream approval; re-extract changed requirements in a new run")
 
     def update(self, project, run_id, kind, artifact_id, payload, expected_revision, actor, comment):
@@ -357,7 +496,15 @@ class Workbench:
             state["history"].append(dict(action="edit", actor=actor, comment=comment, time=time.time(),
                                           revision=state["revision"], previous_run=old_run))
             state["run"] = checked.model_dump()
-            self.invalidate(state)
+            if state.get("requirements_only"):
+                key = f"{kind}:{artifact_id}"
+                state["revision"] += 1
+                state["versions"][key] += 1
+                state["approvals"].pop(key, None)
+                state["extraction"]["analysis_performed"] = False
+                state["run"]["findings"] = []
+            else:
+                self.invalidate(state)
             self.save(project, state)
             return state
 
@@ -410,6 +557,8 @@ class Workbench:
     def regenerate(self, project, run_id, requirement_ids, story_ids, actor, test_case_ids=None):
         with self.project_lock(project):
             state = self.state(project, run_id)
+            if state.get("requirements_only"):
+                raise ValueError("Extract into a new snapshot or generate stories and tests from these saved requirements.")
             run = RunResult(**state["run"])
             requirement_ids, story_ids, test_case_ids = set(requirement_ids), set(story_ids), set(test_case_ids or ())
             if not requirement_ids and not story_ids and not test_case_ids:

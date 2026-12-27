@@ -14,6 +14,7 @@ from ..coverage import compute_coverage, compute_requirement_coverage
 from ..llm import get_llm
 from ..memory import LongTermMemory, ShortTermMemory
 from ..models import ProcessingScope, RequirementReport, RunResult, TestCase, UserStory
+from ..persistence import write_text
 from ..rag.embeddings import get_embedder
 from ..rag.retriever import Retrieved, Retriever
 from ..rag.vectorstore import VectorStore
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 class GenerationState(TypedDict, total=False):
+    run_id: str
     request: GenerateRequest
     filters: dict | None
     retrieval_options: dict | None
@@ -53,10 +55,12 @@ class Coordinator:
         (self.s.data_dir / "runs").mkdir(exist_ok=True)
 
     def extract_requirements(self, query: str | None = None, k: int = 8, filters: dict | None = None,
-                             mode: str = "document", analyze: bool = True, retrieval_options=None) -> RequirementReport:
+                             mode: str = "document", analyze: bool = True, retrieval_options=None, *,
+                             progress: Callable[[str], None] = lambda stage: None) -> RequirementReport:
         filters = filters or {}
         req = RequirementRequest(query=query, k=k, mode=mode, analyze=analyze,
                                  doc=filters.get("doc"), doc_type=filters.get("doc_type"))
+        progress("selecting sources")
         selected = self.store.all_chunks(filters)
         if mode == "document":
             hits = [Retrieved(f"S{i + 1}", chunk, 1.0) for i, chunk in enumerate(selected)]
@@ -67,9 +71,11 @@ class Coordinator:
         if any(len(hit.chunk.text) > self.s.context_char_budget for hit in hits):
             raise ValueError("A source chunk exceeds the context budget; reduce chunk size before extraction")
         agent = RequirementExtractionAgent(self.llm, ShortTermMemory(), self.long)
+        progress("extracting requirements")
         requirements, notes = agent.run(hits)
         findings = []
         if analyze:
+            progress("analyzing requirements")
             findings, analysis_notes = agent.analyze(requirements, self.s.context_char_budget)
             notes.extend(analysis_notes)
         else:
@@ -88,13 +94,18 @@ class Coordinator:
         return {"requirements": requirements, "findings": findings, "notes": notes}
 
     def run(self, query: str | None = None, max_stories: int = 8, k: int = 8, filters: dict | None = None,
-            max_refine_rounds: int = 2, mode: str = "query", retrieval_options=None) -> RunResult:
+            max_refine_rounds: int = 2, mode: str = "query", retrieval_options=None, *,
+            report: RequirementReport | None = None, run_id: str | None = None) -> RunResult:
         req = GenerateRequest(query=query, max_stories=max_stories, k=k, max_refine_rounds=max_refine_rounds,
                               mode=mode, doc=(filters or {}).get("doc"), doc_type=(filters or {}).get("doc_type"))
-        state = generation_graph.invoke({
+        state: GenerationState = {
             "request": req, "filters": filters, "retrieval_options": retrieval_options,
-        }, context=self)
-        return state["result"]
+        }
+        if report is not None:
+            state["report"] = report
+        if run_id is not None:
+            state["run_id"] = run_id
+        return generation_graph.invoke(state, context=self)["result"]
 
     @staticmethod
     def _extract_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
@@ -103,6 +114,11 @@ class Coordinator:
             req.query, k=req.k, filters=state["filters"], mode=req.mode,
             retrieval_options=state["retrieval_options"],
         )
+        return {"report": report}
+
+    @staticmethod
+    def _prepare_generation(state: GenerationState):
+        report, req = state["report"], state["request"]
         if not report.requirements:
             raise ValueError("No source-grounded requirements were extracted from the selected documents.")
         return {
@@ -162,11 +178,11 @@ class Coordinator:
         requirement_coverage = compute_requirement_coverage(report.requirements, stories, test_cases)
         if requirement_coverage["requirements_without_stories"]:
             notes.append("Some extracted requirements have no story. Review requirement coverage and the max_stories limit.")
-        result = RunResult(run_id=uuid.uuid4().hex, query=query, stories=stories,
+        result = RunResult(run_id=state.get("run_id") or uuid.uuid4().hex, query=query, stories=stories,
                            test_cases=test_cases, coverage=coverage, notes=notes,
                            citations=report.citations, requirements=report.requirements, findings=report.findings,
                            requirement_coverage=requirement_coverage, scope=report.scope)
-        (coordinator.s.data_dir / "runs" / f"{result.run_id}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        write_text(coordinator.s.data_dir / "runs" / f"{result.run_id}.json", result.model_dump_json(indent=2))
         coordinator.long.remember(f"Run for '{query}' produced {len(result.stories)} stories, "
                                   f"{len(result.test_cases)} tests, {result.coverage['percent']}% mapped coverage (not semantically verified).", kind="run")
         return {"result": result}
@@ -238,12 +254,16 @@ class Coordinator:
 def _build_generation_graph():
     graph = StateGraph(GenerationState, context_schema=Coordinator)
     graph.add_node("extract_requirements", Coordinator._extract_stage)
+    graph.add_node("prepare_generation", Coordinator._prepare_generation)
     graph.add_node("generate_stories", Coordinator._stories_stage)
     graph.add_node("generate_test_cases", Coordinator._tests_stage)
     graph.add_node("refine_coverage", Coordinator._refine_stage)
     graph.add_node("save_run", Coordinator._save_stage)
-    graph.add_edge(START, "extract_requirements")
-    graph.add_edge("extract_requirements", "generate_stories")
+    graph.add_conditional_edges(START, lambda state: "reuse" if "report" in state else "extract", {
+        "reuse": "prepare_generation", "extract": "extract_requirements",
+    })
+    graph.add_edge("extract_requirements", "prepare_generation")
+    graph.add_edge("prepare_generation", "generate_stories")
     graph.add_edge("generate_stories", "generate_test_cases")
     graph.add_edge("generate_test_cases", "refine_coverage")
     graph.add_edge("refine_coverage", "save_run")

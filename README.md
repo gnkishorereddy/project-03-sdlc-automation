@@ -247,8 +247,9 @@ RunResult JSON: requirements + findings + stories + criteria + tests + requireme
                  CSV export / Jira stories / TestRail cases / explicit mock connector
 ```
 LangGraph keeps the report, stories, test cases and shared short-term memory in per-run state.
-The generation graph extracts requirements, generates stories and test cases, runs bounded
-coverage refinement and saves the run. Long-term memory recalls feedback and team conventions.
+The generation graph starts from either document extraction or a saved requirement-only snapshot.
+Both paths generate stories and test cases, run bounded coverage refinement and save the run.
+Long-term memory recalls feedback and team conventions.
 
 Delivery uses a separate LangGraph workflow from the same API used by React. Each request
 checks the current saved revision and upstream approvals before it can generate, edit, record a
@@ -820,14 +821,17 @@ is intentionally disabled with 409: every publish operation must use the project
   and errors. Successful cards show the active version, chunks, embedding model/dimensions and
   vector/BM25 readiness; raw metadata is under **Technical details**. OCR still requires the
   server-side Tesseract setup.
-  **Inspect versions** shows active and archived versions, chunk counts and content hashes.
-- **Search** runs vector, keyword or hybrid retrieval with adjustable top-k, relevance threshold,
-  source filters, token budget and related chunks. The reranking control is available when the
-  server has a reranker configured. Expand a hit to inspect its ranking scores and full citation.
-  **Retrieval evaluation** shows Precision@k, Recall@k and MRR on the bundled labeled dataset.
-- **Extract** extracts requirements independently of workflow generation. Choose complete
-  documents or a query with retrieval options. Run analysis during extraction or afterward.
-  Review findings and source evidence, open full citations, or download the report as JSON.
+  Expand **Document versions** to inspect active and archived versions, chunk counts and hashes.
+  Document search on the same page supports vector, keyword and hybrid retrieval. Expand
+  **Retrieval options** or **Source filters** for top-k, relevance, reranking, token budget and
+  neighbors. Expand individual hits for source metadata and **Retrieval evaluation** for
+  Precision@k, Recall@k and MRR on the bundled labeled dataset.
+- **Requirements** starts a background extraction in **Complete documents** or **Query** mode.
+  The saved snapshot shows its scope, source citations and analysis findings. Run analysis
+  during extraction or afterward. Edit, review, approve and download the saved requirements.
+  **Generate stories and tests** continues that snapshot using the same requirement IDs,
+  citations and valid approvals. **Generate full workflow from documents** starts a new run.
+  **Re-extract into a new snapshot** keeps the previous snapshot and its approval history.
 - **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,
   findings, stories, test cases and traceability as CSV. Exports include saved edits.
 - **Settings → Reviewer feedback** saves guidance to project-scoped long-term memory for future runs.
@@ -841,9 +845,11 @@ the review without regenerating requirements, stories or test cases. Human appro
 
 1. Create a project and upload BRD/PRD documents. Each project has its own index, feedback memory,
    artifact snapshots, review history, jobs and mock integration records.
-2. Generate a workflow. An empty query processes complete documents. Generation runs in a bounded
-   local worker queue; the UI polls persisted status, stages and progress. Restarted unfinished jobs
-   become interrupted and are not silently re-executed.
+2. Extract and review requirements in the Requirements page, then generate stories and tests from
+   that snapshot. For an all-in-one run, choose full generation. Extraction, analysis and generation
+   use the bounded local worker queue. The UI polls job status while work is queued or running and
+   refreshes the project on completion. Reloading the page restores the selected project and snapshot.
+   Restarted unfinished jobs are marked interrupted.
 3. Review original requirements, stories, acceptance criteria and test cases. Approving a story also
    reviews its displayed acceptance criteria. Edit scalar fields/criteria/steps using the editor;
    server-side Pydantic and reference validation still apply.
@@ -857,7 +863,8 @@ the review without regenerating requirements, stories or test cases. Human appro
 6. Approve requirements, then stories/criteria, then tests. Publish approved stories to Jira or
    approved tests to TestRail. Draft/rejected/upstream-unapproved artifacts cannot be published.
 
-Edits and regeneration clear approvals and semantic review conservatively for the whole snapshot.
+An edit to a requirement-only snapshot clears that item's approval and flags its analysis for rerun.
+Edits and regeneration on a generated workflow clear approvals and semantic review for the snapshot.
 Criteria changes remove stale tests for that story. Approval history and previous snapshots remain
 in JSON, with reviewer label, note, time and artifact versions. Optimistic revision checks reject
 stale edits. Original document citations cannot be manually changed through the artifact editor.
@@ -897,7 +904,11 @@ One backend process is still required. Reviewer names are audit labels, **not au
 - `POST /projects/{id}/documents/jobs`: queue document ingestion; `GET /projects/{id}/jobs` reports
   persisted parsing, chunking, embedding, vector/BM25 indexing, completion or failure events. The
   existing `POST /projects/{id}/documents` remains synchronous for API compatibility.
-- `POST /projects/{id}/search`, `/requirements/extract`: reuse the existing retrieval/extraction controls.
+- `POST /projects/{id}/search`, `/requirements/extract`: existing synchronous retrieval/extraction APIs.
+- `POST /projects/{id}/requirements/jobs`: extract and optionally analyze into a new requirement-only snapshot.
+- `POST .../runs/{run}/requirements/analysis/jobs`: analyze the saved requirements with the current `revision`.
+- `POST .../runs/{run}/generate/jobs`: continue a requirement-only snapshot with its current `revision` and story/refinement limits.
+  The backend checks source versions and the saved scope at submission and again when the job starts.
 - `POST /projects/{id}/jobs`: submit an existing generation request; `GET /jobs` lists progress/results.
 - `GET /projects/{id}/runs` and `/runs/{run}`: workflow and artifact snapshots.
 - `PUT .../runs/{run}/artifacts/{kind}/{artifact}`: validated edit with `payload`, `revision`, `actor`, `comment`.
