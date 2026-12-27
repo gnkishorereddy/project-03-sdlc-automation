@@ -16,7 +16,7 @@ from . import delivery, engineering
 from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
 from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
-from .persistence import write_json
+from .persistence import export_path, write_json, write_text
 from .validation import AnalyzeRequest, GenerateRequest, RequirementRequest, SearchRequest, metadata_filters, retrieval_options
 from .workbench import Workbench
 
@@ -206,7 +206,15 @@ def impact(project: str, run: str):
 def export(project: str, run: str, kind: str):
     from .api import format_artifact_csv
 
-    return invoke(lambda: format_artifact_csv(RunResult.model_validate(service().state(project, run)["run"]), kind))
+    def save_export():
+        bench = service()
+        with bench.project_lock(project):
+            state = bench.state(project, run)
+            csv = format_artifact_csv(RunResult.model_validate(state["run"]), kind)
+            write_text(export_path(bench.path(project), run, f"{kind}.csv"), csv)
+            return csv
+
+    return invoke(save_export)
 
 
 @router.post("/{project}/runs/{run}/decisions")

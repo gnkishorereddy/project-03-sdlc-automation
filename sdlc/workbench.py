@@ -99,8 +99,10 @@ class Workbench:
             if folder.resolve().parent != self.root.resolve() or folder.is_symlink():
                 raise ValueError("Unsafe project deletion path")
             import shutil
+            coordinator = self.coordinators.pop(project, None)
+            if coordinator is not None:
+                coordinator.store.close()
             shutil.rmtree(folder)
-            self.coordinators.pop(project, None)
             return {"deleted": project}
 
     def state_path(self, project, run):

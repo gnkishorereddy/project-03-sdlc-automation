@@ -334,6 +334,46 @@ def test_dense_search_uses_chroma_with_project_and_document_scope(coord, tmp_pat
     assert other.search("export invoices", filters={"doc": "separate.md"}) == []
 
 
+def test_chroma_reopens_from_its_sqlite_and_segment_files(coord, monkeypatch):
+    from contextlib import closing
+
+    from sdlc.rag.vectorstore import VectorStore
+
+    path = coord.store.dir
+    expected = coord.store.search("login")
+    collection = coord.store._collection.name
+    assert (path / "chroma" / "chroma.sqlite3").is_file()
+    assert expected
+    coord.store.close()
+
+    def fail(*args):
+        pytest.fail("An existing on-disk collection must reopen without restaging vectors")
+
+    monkeypatch.setattr(VectorStore, "_stage_collection", fail)
+    with closing(VectorStore(path, coord.embedder)) as reopened:
+        assert reopened._collection.name == collection
+        assert reopened.search("login") == expected
+
+
+def test_legacy_workspace_moves_without_overwriting_output(tmp_path):
+    from sdlc.persistence import migrate_legacy_output
+
+    legacy = tmp_path / "data"
+    legacy.mkdir()
+    (legacy / "users.json").write_text("{}", encoding="utf-8")
+    (legacy / ".gitkeep").touch()
+    assert migrate_legacy_output(tmp_path)
+    assert (tmp_path / "output" / "users.json").read_text(encoding="utf-8") == "{}"
+    assert (legacy / ".gitkeep").is_file()
+    assert not migrate_legacy_output(tmp_path)
+
+    (legacy / "users.json").write_text('{"old":true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="output already exists"):
+        migrate_legacy_output(tmp_path)
+    assert (legacy / "users.json").read_text(encoding="utf-8") == '{"old":true}'
+    assert (tmp_path / "output" / "users.json").read_text(encoding="utf-8") == "{}"
+
+
 def test_failed_chroma_stage_keeps_previous_search_and_snapshot(coord, monkeypatch):
     store = coord.store
     snapshot = store.dir / "index.npz"

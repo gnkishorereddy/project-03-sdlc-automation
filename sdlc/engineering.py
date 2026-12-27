@@ -20,7 +20,7 @@ from .agents.prompts import DELIVERY_PROMPTS
 from .integrations.github import draft_pull_request, mock_pull_request
 from .memory import ShortTermMemory
 from .models import Text, ValidatedModel
-from .persistence import identifier, read_json, write_json, write_text
+from .persistence import export_path, identifier, read_json, write_bytes, write_json, write_text
 from .test_runner import run_tests
 from .workbench import Workbench
 
@@ -460,7 +460,9 @@ def code_zip(bench, project, run):
         with ZipFile(buffer, mode="w", compression=ZIP_DEFLATED) as archive:
             for name, text in sorted(files.items()):
                 archive.writestr(name, text)
-        return buffer.getvalue()
+        content = buffer.getvalue()
+        write_bytes(export_path(bench.path(project), run, "generated-code.zip"), content)
+        return content
 
 
 def _publish_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):

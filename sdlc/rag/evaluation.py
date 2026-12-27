@@ -1,6 +1,7 @@
 """Small labeled retrieval evaluation, isolated from the user's active index."""
 import hashlib
 import tempfile
+from contextlib import closing, ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -75,10 +76,10 @@ def evaluate_fixture(settings, k=3, mode="all", dataset_path=None):
     path = Path(dataset_path) if dataset_path else DEFAULT_DATASET
     dataset = Dataset.model_validate_json(path.read_text(encoding="utf-8"))
     digest = hashlib.sha256(path.read_bytes())
-    with tempfile.TemporaryDirectory(prefix="sdlc-evaluation-") as directory:
+    with tempfile.TemporaryDirectory(prefix="sdlc-evaluation-") as directory, ExitStack() as resources:
         local = replace(settings, data_dir=Path(directory))
         embedder = get_embedder(local)
-        store = VectorStore(local.data_dir / "index", embedder)
+        store = resources.enter_context(closing(VectorStore(local.data_dir / "index", embedder)))
         counter = TokenCounter(local.token_backend, local.tokenizer_encoding)
         for relative in dataset.corpus:
             source = (ROOT / relative).resolve()

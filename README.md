@@ -30,6 +30,19 @@ npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 ```
 
+### Storage and upgrade
+
+Runtime files live in `output/` by default. If this checkout has an existing `data/`
+workspace, stop the API and run `.venv\Scripts\python.exe cli.py migrate-output` from
+the repository root before first starting this version. The command moves the entire
+workspace together and refuses to overwrite an existing `output/`. Set `DATA_DIR`
+only when deploying with a different storage root.
+
+Chroma stores its SQLite catalog and vector segment files on disk in `index/chroma/`
+inside each workspace. The first open migrates a prior index snapshot to Chroma without
+requiring document uploads. Account records, approvals and other application artifacts
+remain in their existing JSON formats. [Chroma storage layout](https://cookbook.chromadb.dev/core/storage-layout/)
+
 ### 2. Run the API and workbench
 
 ```powershell
@@ -57,7 +70,7 @@ Use 3–32 letters, digits, dots, underscores or hyphens for the username and an
 `POST /auth/signup` with `username` and `password` and returns a bearer token.
 Registration is open to anyone who can reach the API, including access to all shared projects.
 
-The first successful signup creates `DATA_DIR/users.json` (default `data/users.json`)
+The first successful signup creates `DATA_DIR/users.json` (default `output/users.json`)
 with a random salt and PBKDF2-HMAC-SHA256 password hash (600,000 iterations).
 Keep .env and user files private. All signed-in users share projects and permissions.
 The CLI operates directly on local files and relies on OS access controls.
@@ -84,7 +97,7 @@ so restarting the API signs everyone out.
    and a `raise SystemExit(main())` guard, and up to seven
    optional flat modules named in the approved plan. Edit, reject or regenerate files before approving.
    Preview source and new-file diffs in Delivery. Workflow state stays under `engineering/`.
-   The workbench also writes readable Python copies under `data/projects/<project-id>/generated_code/<run-id>/`.
+   The workbench also writes readable Python copies under `output/projects/<project-id>/generated_code/<run-id>/`.
    Use **Download generated code (ZIP)** in Delivery to get the current source and any generated tests.
    To work on your own copy, extract the ZIP into a separate folder.
 4. Generate and approve **Code review**. With a live provider the review checks the generated
@@ -142,8 +155,8 @@ severity, status and the authenticated activity timeline.
 3. Review requirements, stories and test cases.
 4. Approve upstream requirements, then approved stories, then approved test cases.
 5. Publish from **Integrations** in mock mode. Project-scoped mock Jira writes story-shaped records to
-   `data/projects/<project-id>/workspace/exports/jira/`; mock TestRail writes case-shaped records to
-   `data/projects/<project-id>/workspace/exports/testrail/`.
+   `output/projects/<project-id>/workspace/exports/jira/`; mock TestRail writes case-shaped records to
+   `output/projects/<project-id>/workspace/exports/testrail/`.
 
 Source changes invalidate downstream approval and prevent publishing until a new reviewed
 run is generated. Editing a snapshot increments its revision and clears stale approvals.
@@ -155,14 +168,15 @@ docker compose up --build
 ```
 
 Docker builds the React workbench and serves it alongside the API on port 8000.
+The existing `sdlc-data` Docker volume is mounted at `/app/output`.
 Open http://127.0.0.1:8000/workbench/.
 
 ## Mock versus real integrations
 
 | Target | Mock behavior | Real behavior |
 | --- | --- | --- |
-| Jira | Writes project-scoped local JSON under `data/projects/<project-id>/workspace/exports/jira/` | REST `POST /rest/api/3/issue` creates Jira Story issues |
-| TestRail | Writes project-scoped local JSON under `data/projects/<project-id>/workspace/exports/testrail/` | REST `POST /index.php?/api/v2/add_case/{section}` creates cases |
+| Jira | Writes project-scoped local JSON under `output/projects/<project-id>/workspace/exports/jira/` | REST `POST /rest/api/3/issue` creates Jira Story issues |
+| TestRail | Writes project-scoped local JSON under `output/projects/<project-id>/workspace/exports/testrail/` | REST `POST /index.php?/api/v2/add_case/{section}` creates cases |
 | Generic `mock` | Legacy combined JSON export; retained for API compatibility | Not applicable |
 
 Mock publishing only demonstrates payloads and local audit persistence. It does not test
@@ -274,7 +288,7 @@ Rebuild existing indexes when switching to MiniLM or changing the embedding mode
 
 ## Status / honest notes
 - The offline regression suite uses **MockLLM** and scripted responses. It checks the pipeline and failure handling, not real-model output quality.
-- Jira/TestRail connectors follow the public REST APIs but were **not run against live instances**; try a sandbox project first. The explicit `mock` target is API-compatible and writes generic legacy records to `data/exports/`; project publishing uses separate `mock_jira` and `mock_testrail` stores under `data/exports/jira/` and `data/exports/testrail/`. Unsupported integrations and missing real configuration raise explicit errors; they never silently switch providers.
+- Jira/TestRail connectors follow the public REST APIs but were **not run against live instances**; try a sandbox project first. The explicit `mock` target writes generic records to `output/exports/`; project publishing writes Jira and TestRail records under each project's `workspace/exports/`. Unsupported integrations and missing real configuration raise explicit errors.
 - Default embeddings are 384-dimensional MiniLM vectors computed locally on CPU.
 - Classroom authentication assumes localhost and a shared workspace.
 
@@ -308,12 +322,11 @@ refinement still fails, the current result is retained with a note and uncovered
 ### Document replacement and identifiers
 
 Parsing and chunking finish before replacement starts. Empty documents are rejected.
-The store builds a replacement collection in Chroma's in-memory client without changing the
-active collection. Metadata and embeddings are saved to the existing `index.npz` recovery
-snapshot using an atomic rename. The collection becomes active after that succeeds.
-Chroma reloads from the snapshot on restart. Existing documents and versions migrate
-automatically on load, with no upload required. Parse, embedding, Chroma and snapshot failures
-preserve the previous active index.
+The store builds a replacement collection in on-disk Chroma. An atomic update of
+`index.npz` records the active collection, metadata, archived citations and recovery vectors.
+On restart, the store reopens the saved Chroma collection and restores it from the snapshot
+if the collection is missing or has a different row count. Parse, embedding, Chroma and
+snapshot failures preserve the previous active index.
 The in-process lock serializes reads and writes for a single store instance.
 
 Legacy `chunks.json` + `vectors.npy` indexes are accepted only if their vectors can be verified
@@ -451,7 +464,7 @@ Complex PDF layouts remain heuristic; scanned pages require explicitly enabled o
 `max_stories` remains a total run limit (1-20). It does not truncate extracted requirements.
 Unrepresented requirements remain in the saved result and coverage report with an explanatory
 note. Standalone extraction reports can be downloaded/saved; generation saves the full requirement
-and analysis snapshot inside the existing `data/runs/<run_id>.json` file.
+and analysis snapshot inside `output/runs/<run_id>.json`.
 
 ### 5. Read requirement coverage correctly
 
@@ -709,7 +722,7 @@ python cli.py search "FR-301" --retrieval-mode hybrid --requirement-ref FR-301
 python cli.py search "income proof" --doc sample_brd.md --neighbors --token-budget 4000
 python cli.py extract --mode document --doc requirements_table.xlsx
 python cli.py versions sample_brd.md
-python cli.py evaluate --k 3 --mode all --output evaluation/results.json
+python cli.py evaluate --k 3 --mode all
 ```
 
 The API and CLI expose retrieval method, thresholds, reranking, neighbor context, source filters,
@@ -778,7 +791,7 @@ Redis were not introduced; the local React workbench is described below.
 The existing ingestion/RAG stack is reused. The primary application now adds isolated projects,
 versioned artifacts, human review, semantic quality review, background jobs and approval-only
 publishing. FastAPI and local JSON persistence remain the backend. Dense retrieval uses Chroma's
-embedded in-memory client with the configured local embeddings and no separate Chroma server.
+embedded persistent client with the configured local embeddings and no separate Chroma server.
 No PostgreSQL, pgvector, Redis, Celery, external vector database or cloud deployment is required.
 
 ### Launch
@@ -853,15 +866,20 @@ groundedness reporting can decrease when edited text no longer directly matches 
 
 ### Projects, persistence and jobs
 
-Project data lives in `DATA_DIR/projects/<project-id>/`:
+The default root is `output/`, with `users.json`, root CLI runs and indexes, and
+evaluation reports under `evaluation/`. Project data lives in
+`output/projects/<project-id>/`:
 
 ```text
 project.json                  name and project integration mode
-workspace/index/index.npz     recovery snapshot for in-memory Chroma and archived citations
+workspace/index/chroma/      chroma.sqlite3 and vector segment files
+workspace/index/index.npz     collection pointer, recovery vectors and archived citations
 workspace/long_term_memory.json
 workspace/exports/MOCK-*.json  simulated external records
 workspace/runs/*.json          generation snapshots
 artifacts/<run-id>.json        current reviewed snapshot, previous versions, approvals and publish ledger
+generated_code/<run-id>/      generated source and test files
+exports/<run-id>/             CSV and ZIP copies created when downloaded
 jobs/<job-id>.json             durable job status/progress/result/error
 ```
 
@@ -919,7 +937,7 @@ then reconcile with its actual id, or explicitly confirm absence to permit anoth
 prevents blind duplicate creation but does **not** claim distributed exactly-once delivery. Changed
 artifact content can create a new external artifact; existing remote records are not silently updated.
 
-Git ignores generated files under `data/` except `data/.gitkeep`. Back up local project
+Git ignores `output/`. Back up local project
 files separately if you need to retain them across checkouts.
 
 ### Prompts, state, retries and evaluation
@@ -937,8 +955,8 @@ reports evidence-based requirement groundedness separately from criterion mappin
 semantic judgments. Real-model semantics still need independent human/domain validation.
 
 ```powershell
-.venv\Scripts\python.exe cli.py evaluate-agents | Set-Content -Encoding utf8 evaluation/agent_results.json
-.venv\Scripts\python.exe cli.py evaluate --k 3 --mode all --output evaluation/results.json
+.venv\Scripts\python.exe cli.py evaluate-agents
+.venv\Scripts\python.exe cli.py evaluate --k 3 --mode all
 .venv\Scripts\python.exe -m pytest -q --basetemp=.pytest-tmp-local
 Set-Location frontend
 npm.cmd run build

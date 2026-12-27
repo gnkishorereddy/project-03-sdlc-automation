@@ -16,6 +16,7 @@ from .ingestion.chunking import document_id
 from .integrations.base import to_csv
 from .integrations.factory import get_connector
 from .models import RequirementAnalysisReport, RequirementReport, Text
+from .persistence import export_path, write_json, write_text
 from .validation import (AnalyzeRequest, DocType, GenerateRequest, Limit, RequirementRequest, SearchRequest,
                          metadata_filters, retrieval_options)
 
@@ -112,7 +113,9 @@ def search(req: SearchReq):
 def evaluate_retrieval(req: EvaluateReq):
     from .rag.evaluation import evaluate_fixture
     try:
-        return evaluate_fixture(coord.s, req.k, req.mode)
+        report = evaluate_fixture(coord.s, req.k, req.mode)
+        write_json(coord.s.data_dir / "evaluation" / "results.json", report)
+        return report
     except ValueError as error:
         raise HTTPException(422, str(error))
 
@@ -160,7 +163,9 @@ def get_run(run_id: RunId):
 
 @protected.get("/runs/{run_id}/export/{kind}", response_class=PlainTextResponse)
 def export_csv(run_id: RunId, kind: str):
-    return format_artifact_csv(get_run(run_id), kind)
+    csv = format_artifact_csv(get_run(run_id), kind)
+    write_text(export_path(coord.s.data_dir, run_id, f"{kind}.csv"), csv)
+    return csv
 
 
 def format_artifact_csv(run, kind: str):

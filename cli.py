@@ -9,6 +9,7 @@ from sdlc.agents.base import LLMResponseError
 from sdlc.agents.coordinator import Coordinator
 from sdlc.config import Settings
 from sdlc.models import Requirement, RequirementAnalysisReport
+from sdlc.persistence import migrate_legacy_output, write_text
 from sdlc.validation import ProcessingRequest, SearchRequest, metadata_filters, retrieval_options
 
 
@@ -62,6 +63,7 @@ def main():
     versions = commands.add_parser("versions")
     versions.add_argument("document")
     commands.add_parser("evaluate-agents", help="Evaluate the complete offline project workflow")
+    commands.add_parser("migrate-output", help="Move the legacy data folder to output with the API stopped")
     reindex = commands.add_parser("reindex", help="Rebuild index and memory embeddings, retaining source versions")
     reindex.add_argument("--all-projects", action="store_true", help="Also rebuild every project workspace")
     evaluate = commands.add_parser("evaluate")
@@ -70,16 +72,24 @@ def main():
     evaluate.add_argument("--output")
     args = parser.parse_args()
     try:
+        if args.cmd == "migrate-output":
+            moved = migrate_legacy_output(Path.cwd())
+            print("Moved workspace to output." if moved else "No legacy workspace to move.")
+            return
         if args.cmd == "evaluate-agents":
             from sdlc.agent_evaluation import evaluate
-            print(json.dumps(evaluate(Settings()), indent=2))
+            settings = Settings()
+            output = json.dumps(evaluate(settings), indent=2)
+            write_text(settings.data_dir / "evaluation" / "agent_results.json", output)
+            print(output)
             return
         if args.cmd == "evaluate":
             from sdlc.rag.evaluation import evaluate_fixture
-            report = evaluate_fixture(Settings(), args.k, args.mode)
+            settings = Settings()
+            report = evaluate_fixture(settings, args.k, args.mode)
             output = json.dumps(report, ensure_ascii=False, indent=2)
-            if args.output:
-                Path(args.output).write_text(output, encoding="utf-8")
+            path = Path(args.output) if args.output else settings.data_dir / "evaluation" / "results.json"
+            write_text(path, output)
             print(output)
             return
         if args.cmd == "reindex":

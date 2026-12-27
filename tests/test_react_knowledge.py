@@ -88,6 +88,8 @@ def test_project_exports_use_the_current_reviewed_snapshot(client):
     for kind in ("stories", "test_cases", "requirements", "findings", "traceability"):
         response = client.get(f"{path}/export/{kind}")
         assert response.is_success and response.headers["content-type"].startswith("text/plain")
+        saved = bench.path(project) / "exports" / run / f"{kind}.csv"
+        assert saved.read_bytes() == response.content
         if kind == "stories":
             assert next(csv.DictReader(io.StringIO(response.text)))["title"] == "Human-reviewed title"
     assert client.get(f"{path}/export/unknown").status_code == 400

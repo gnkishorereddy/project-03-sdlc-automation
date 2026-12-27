@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 COPY --from=frontend /app/frontend/dist ./frontend/dist
-ENV DATA_DIR=/data
-VOLUME /data
+ENV DATA_DIR=/app/output
+VOLUME /app/output
 EXPOSE 8000
 CMD ["uvicorn", "sdlc.api:app", "--host", "0.0.0.0", "--port", "8000"]

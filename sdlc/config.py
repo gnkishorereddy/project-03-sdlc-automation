@@ -24,7 +24,7 @@ _load_dotenv()
 
 # Local defaults. Deployment environments can still override these values.
 def data_directory() -> Path:
-    return Path(os.getenv("DATA_DIR", "./data"))
+    return Path(os.getenv("DATA_DIR", "./output"))
 
 
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))

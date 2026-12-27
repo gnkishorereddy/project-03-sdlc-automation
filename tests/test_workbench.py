@@ -429,6 +429,8 @@ def test_delivery_python_files_and_zip_follow_current_stages(client):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
     assert response.headers["content-disposition"] == f'attachment; filename="generated-code-{run}.zip"'
+    saved_zip = workbench.path(project) / "exports" / run / "generated-code.zip"
+    assert saved_zip.read_bytes() == response.content
     with ZipFile(BytesIO(response.content)) as archive:
         assert set(archive.namelist()) == {"app.py", "test_app.py"}
         for name in archive.namelist():

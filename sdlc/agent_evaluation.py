@@ -9,10 +9,12 @@ from .validation import GenerateRequest
 def evaluate(settings):
     with tempfile.TemporaryDirectory(prefix="sdlc-agent-eval-") as directory:
         workbench = Workbench(replace(settings, data_dir=Path(directory), llm_provider="mock", reranker="none"))
+        coordinator = None
         try:
             project = workbench.create("Offline evaluation")["id"]
             document = Path(__file__).resolve().parents[1] / "sample_docs" / "sample_brd.md"
-            workbench.coordinator(project).ingest_file(document)
+            coordinator = workbench.coordinator(project)
+            coordinator.ingest_file(document)
             state = workbench.generate(project, GenerateRequest(mode="document", max_stories=20))
             calls = state["metrics"]["calls"]
             return dict(provider="mock", groundedness_percent=state["semantic_review"]["groundedness_percent"],
@@ -24,3 +26,5 @@ def evaluate(settings):
                         limitations="Offline heuristic quality is not evidence of real-model semantic correctness")
         finally:
             workbench.executor.shutdown(wait=True)
+            if coordinator is not None:
+                coordinator.store.close()

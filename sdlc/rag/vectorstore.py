@@ -1,4 +1,4 @@
-"""In-memory Chroma search backed by the existing atomic recovery snapshot."""
+"""Persistent Chroma search backed by an atomic, versioned recovery snapshot."""
 import hashlib
 import json
 import logging
@@ -13,6 +13,7 @@ from weakref import finalize
 import chromadb
 import numpy as np
 from chromadb.config import Settings as ChromaSettings
+from chromadb.errors import NotFoundError
 
 from ..ingestion.chunking import Chunk, document_id
 from ..validation import SearchRequest
@@ -36,11 +37,22 @@ class VectorStore:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.chunks, self.history = [], []
         self._lock = RLock()
-        self._client = chromadb.EphemeralClient(settings=ChromaSettings(anonymized_telemetry=False))
+        self._client = chromadb.PersistentClient(
+            path=str((self.dir / "chroma").resolve()),
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+        self._close_client = finalize(self, self._client.close)
         self._collection = None
-        self._cleanup = None
         self._keyword_index = BM25Index([])
-        self._load(rebuild)
+        try:
+            self._load(rebuild)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        with self._lock:
+            self._close_client()
 
     @property
     def matrix(self):
@@ -74,14 +86,14 @@ class VectorStore:
         return collection
 
     def _activate_collection(self, collection):
-        if self._cleanup is not None:
-            self._cleanup()
+        previous = self._collection
         self._collection = collection
-        self._cleanup = finalize(self, _release_collection, self._client, collection.name) if collection else None
+        if previous is not None and (collection is None or previous.name != collection.name):
+            _release_collection(self._client, previous.name)
 
     def _load(self, rebuild):
         snapshot = self.dir / "index.npz"
-        descriptor = None
+        descriptor = collection_name = None
         matrix = None
         if snapshot.exists():
             with np.load(snapshot, allow_pickle=False) as data:
@@ -89,6 +101,7 @@ class VectorStore:
                 matrix = data["vectors"] if self.chunks else None
                 self.history = json.loads(str(data["history"])) if "history" in data else []
                 descriptor = json.loads(str(data["embedding"])) if "embedding" in data else None
+                collection_name = str(data["collection"]) if "collection" in data else None
         elif (self.dir / "chunks.json").exists() and (self.dir / "vectors.npy").exists():
             self.chunks = [Chunk(**c) for c in json.loads((self.dir / "chunks.json").read_text(encoding="utf-8"))]
             matrix = np.load(self.dir / "vectors.npy", allow_pickle=False) if self.chunks else None
@@ -96,6 +109,7 @@ class VectorStore:
             chunk.metadata.setdefault("doc_id", document_id(chunk.metadata["doc"]))
             chunk.metadata.setdefault("version", 1)
         if not self.chunks:
+            self._discard_unused_collections()
             return
         if (matrix.ndim != 2 or len(matrix) != len(self.chunks) or not np.isfinite(matrix).all()
                 or len({c.id for c in self.chunks}) != len(self.chunks)):
@@ -105,21 +119,36 @@ class VectorStore:
             # Legacy provenance is accepted only after actual vector equality, never inferred from dimension alone.
             expected = self._embed(self.chunks)
             compatible = expected.shape == matrix.shape and np.allclose(expected, matrix, atol=1e-6)
+        if collection_name:
+            try:
+                self._collection = self._client.get_collection(collection_name, embedding_function=None)
+            except NotFoundError:
+                pass
         if rebuild:
             self._commit(self.chunks, self._embed(self.chunks), self.history)
         elif not compatible:
             raise ValueError("Embedding model/index mismatch. Run 'python cli.py reindex' with the desired embedding configuration.")
-        else:
-            self._activate_collection(self._stage_collection(self.chunks, matrix))
+        elif self._collection is not None and self._collection.count() == len(self.chunks):
             self._keyword_index = BM25Index([embedding_text(chunk) for chunk in self.chunks])
+        else:
+            self._commit(self.chunks, matrix, self.history)
+        self._discard_unused_collections()
 
-    def _save(self, chunks, matrix, history):
+    def _discard_unused_collections(self):
+        # A crash before or after swapping the snapshot can leave an unused staged collection.
+        active = self._collection.name if self._collection is not None else None
+        for collection in self._client.list_collections():
+            if collection.name.startswith("sdlc-") and collection.name != active:
+                _release_collection(self._client, collection.name)
+
+    def _save(self, chunks, matrix, history, collection):
         with tempfile.NamedTemporaryFile(dir=self.dir, suffix=".npz", delete=False) as tmp:
             staged = Path(tmp.name)
             try:
                 np.savez(tmp, chunks=np.array(json.dumps([c.__dict__ for c in chunks])),
                          vectors=matrix if matrix is not None else np.empty((0, 0), dtype="float32"),
-                         history=np.array(json.dumps(history)), embedding=np.array(json.dumps(self.embedder.signature)))
+                         history=np.array(json.dumps(history)), embedding=np.array(json.dumps(self.embedder.signature)),
+                         collection=np.array(collection.name if collection is not None else ""))
                 tmp.flush()
                 os.fsync(tmp.fileno())
             except BaseException:
@@ -141,7 +170,7 @@ class VectorStore:
             if progress:
                 progress("bm25_indexing")
             keyword_index = BM25Index([embedding_text(chunk) for chunk in chunks])
-            self._save(chunks, matrix, history)
+            self._save(chunks, matrix, history, collection)
         except BaseException:
             if collection is not None:
                 _release_collection(self._client, collection.name)

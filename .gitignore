@@ -2,6 +2,7 @@
 .env
 /data/*
 !/data/.gitkeep
+/output/
 users.json
 users.json.tmp
 __pycache__/
