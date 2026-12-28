@@ -1,9 +1,18 @@
 import json
+import sqlite3
 import time
+from contextlib import closing
 
 import jwt
+import pytest
 
 from sdlc import auth
+
+
+def stored_users(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "users.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        return {row["username"]: dict(row) for row in db.execute("SELECT * FROM users")}
 
 
 def test_public_and_protected_routes(anonymous):
@@ -20,6 +29,7 @@ def test_login_never_creates_accounts(anonymous, tmp_path):
     result = anonymous.post("/auth/login", json={"username": "demo", "password": "classroom"})
     assert result.status_code == 401
     assert not (tmp_path / "users.json").exists()
+    assert not (tmp_path / "users.sqlite3").exists()
 
 
 def test_password_store_and_invalid_login(client, tmp_path):
@@ -27,9 +37,10 @@ def test_password_store_and_invalid_login(client, tmp_path):
         result = client.post("/auth/login", json={"username": name, "password": password})
         assert result.status_code == 401
         assert result.json()["detail"] == "Invalid username or password"
-    raw = (tmp_path / "users.json").read_text()
-    assert "lesson-secret" not in raw
-    assert json.loads(raw)["teacher"]["pbkdf2_sha256"]
+    account = stored_users(tmp_path)["teacher"]
+    assert "lesson-secret" not in account.values()
+    assert account["pbkdf2_sha256"] == auth._derive("lesson-secret", account["salt"], account["iterations"])
+    assert not (tmp_path / "users.json").exists()
 
 
 def test_signup_and_login(anonymous, tmp_path):
@@ -42,9 +53,43 @@ def test_signup_and_login(anonymous, tmp_path):
     for name in ["Student", "student"]:
         assert anonymous.post("/auth/signup", json={"username": name, "password": "overwritten"}).status_code == 409
     assert anonymous.post("/auth/login", json=data).is_success
-    raw = (tmp_path / "users.json").read_text()
-    assert "lesson-two" not in raw
-    assert set(json.loads(raw)) == {"student"}
+    assert set(stored_users(tmp_path)) == {"student"}
+
+
+def test_sqlite_prevents_unicode_casefold_duplicates(anonymous, tmp_path):
+    assert anonymous.post("/auth/signup", json={
+        "username": "Straße", "password": "lesson-one",
+    }).status_code == 201
+    assert anonymous.post("/auth/signup", json={
+        "username": "STRASSE", "password": "lesson-two",
+    }).status_code == 409
+    assert set(stored_users(tmp_path)) == {"Straße"}
+
+
+def test_existing_json_accounts_migrate_on_login(anonymous, tmp_path):
+    legacy = tmp_path / "users.json"
+    record = auth._record("original-password")
+    legacy.write_text(json.dumps({"ExistingUser": record}), encoding="utf-8")
+    data = {"username": "ExistingUser", "password": "original-password"}
+    assert anonymous.post("/auth/login", json=data).is_success
+    assert not legacy.exists()
+    assert {key: stored_users(tmp_path)["ExistingUser"][key] for key in record} == record
+    assert anonymous.post("/auth/login", json=data).is_success
+    assert anonymous.post("/auth/login", json={**data, "username": "existinguser"}).status_code == 401
+
+
+def test_conflicting_legacy_migration_keeps_source_and_rolls_back(tmp_path):
+    existing = auth._record("sqlite-password")
+    with auth._user_database(tmp_path) as db:
+        db.execute(auth._insert_user, auth._account_values("Teacher", existing))
+    legacy = tmp_path / "users.json"
+    existing_file = json.dumps({"Student": existing, "teacher": auth._record("different-password")})
+    legacy.write_text(existing_file, encoding="utf-8")
+    with pytest.raises(ValueError, match="conflicts"):
+        with auth._user_database(tmp_path):
+            pytest.fail("Migration should fail before opening the account store")
+    assert legacy.read_text(encoding="utf-8") == existing_file
+    assert set(stored_users(tmp_path)) == {"Teacher"}
 
 
 def test_invalid_signup(anonymous):

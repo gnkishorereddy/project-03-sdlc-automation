@@ -5,6 +5,7 @@ output/
 .git
 **/users.json
 **/users.json.tmp
+**/users.sqlite3*
 frontend/node_modules
 frontend/dist
 .pytest_cache

@@ -70,8 +70,10 @@ Use 3–32 letters, digits, dots, underscores or hyphens for the username and an
 `POST /auth/signup` with `username` and `password` and returns a bearer token.
 Registration is open to anyone who can reach the API, including access to all shared projects.
 
-The first successful signup creates `DATA_DIR/users.json` (default `output/users.json`)
-with a random salt and PBKDF2-HMAC-SHA256 password hash (600,000 iterations).
+The first successful signup creates `DATA_DIR/users.sqlite3` (default `output/users.sqlite3`).
+The `users` table stores usernames, a random salt per account and PBKDF2-HMAC-SHA256
+password hashes (600,000 iterations). The first login or signup after an upgrade imports
+existing `users.json` accounts and removes the legacy file after the SQLite transaction commits.
 Keep .env and user files private. All signed-in users share projects and permissions.
 The CLI operates directly on local files and relies on OS access controls.
 
@@ -876,7 +878,7 @@ groundedness reporting can decrease when edited text no longer directly matches 
 
 ### Projects, persistence and jobs
 
-The default root is `output/`, with `users.json`, root CLI runs and indexes, and
+The default root is `output/`, with `users.sqlite3`, root CLI runs and indexes, and
 evaluation reports under `evaluation/`. Project data lives in
 `output/projects/<project-id>/`:
 

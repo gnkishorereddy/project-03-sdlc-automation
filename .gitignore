@@ -5,6 +5,7 @@
 /output/
 users.json
 users.json.tmp
+users.sqlite3*
 __pycache__/
 *.py[cod]
 .pytest_cache/
