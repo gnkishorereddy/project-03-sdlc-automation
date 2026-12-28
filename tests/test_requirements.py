@@ -200,6 +200,31 @@ def test_complete_generation_preserves_all_requirements_and_reports_story_cap(co
     assert coord.load_run(run.run_id) == run
 
 
+@pytest.mark.parametrize("fill_gaps", [True, False])
+def test_story_followup_targets_only_uncovered_requirements_and_respects_cap(coord, fill_gaps):
+    requests = []
+
+    class SparseStoryLLM(MockLLM):
+        def _stories(self, prompt, payload):
+            requests.append(payload)
+            if len(requests) == 1:
+                return self._requirement_stories({**payload, "max_items": 1})
+            return self._requirement_stories(payload) if fill_gaps else {"stories": []}
+
+    coord.llm = SparseStoryLLM()
+    run = coord.run(mode="document", max_stories=3, max_refine_rounds=0)
+    assert len(requests) == 2 and [request["max_items"] for request in requests] == [3, 2]
+    covered_first = run.stories[0].requirement_ids[0]
+    assert [item["id"] for item in requests[1]["requirements"]] == [
+        item.id for item in run.requirements if item.id != covered_first
+    ]
+    assert [story.id for story in run.stories] == (
+        ["US-001", "US-002", "US-003"] if fill_gaps else ["US-001"]
+    )
+    assert {case.story_id for case in run.test_cases} == {story.id for story in run.stories}
+    assert len(run.requirement_coverage["requirements_without_stories"]) == len(run.requirements) - len(run.stories)
+
+
 def test_links_are_explicit_and_consistent_from_requirements_to_tests(coord):
     run = coord.run("loan login", max_stories=4)
     reqs = {r.id for r in run.requirements}

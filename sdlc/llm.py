@@ -1,7 +1,10 @@
 """LangChain chat models and an offline heuristic model for demos."""
 import json
+import math
 import re
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate
@@ -9,6 +12,68 @@ from langchain_core.prompts import ChatPromptTemplate
 from .config import LLM_TIMEOUT_SECONDS, Settings
 
 CHAT_PROMPT = ChatPromptTemplate.from_messages([("system", "{system}"), ("human", "{prompt}")])
+
+OPENAI_QUOTA_CODES = {
+    "insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted",
+    "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded",
+}
+
+
+def _retry_after(headers) -> float:
+    delays = [0.0]
+    for key, denominator in (("retry-after-ms", 1000), ("retry-after", 1)):
+        value = headers.get(key)
+        if not value:
+            continue
+        try:
+            delay = float(value) / denominator
+        except ValueError:
+            if key != "retry-after":
+                continue
+            try:
+                until = parsedate_to_datetime(value)
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                delay = (until - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                continue
+        if math.isfinite(delay):
+            delays.append(delay)
+    return max(delays)
+
+
+def provider_limit(error: Exception) -> tuple[str, str, float] | None:
+    """Recognize SDK capacity errors without exposing raw provider response text."""
+    from anthropic import APIStatusError as AnthropicError
+    from openai import APIStatusError as OpenAIError
+
+    if isinstance(error, OpenAIError):
+        provider = "OpenAI"
+    elif isinstance(error, AnthropicError):
+        provider = "Anthropic"
+    else:
+        return None
+
+    body = error.body if isinstance(error.body, dict) else {}
+    details = body.get("error", body)
+    details = details if isinstance(details, dict) else {}
+    status = error.status_code
+    if status == 402 or (provider == "OpenAI" and any(
+        details.get(key) in OPENAI_QUOTA_CODES for key in ("code", "type") if isinstance(details.get(key), str)
+    )):
+        return provider, "quota", 0
+    if provider == "Anthropic" and status in {400, 429}:
+        metadata = details.get("details")
+        if isinstance(metadata, dict) and metadata.get("error_code") == "enforced_spend_limit_reached":
+            return provider, "quota", 0
+        message = str(details.get("message", "")).lower()
+        if ("credit balance" in message and ("too low" in message or "insufficient" in message)
+                or "monthly spend limit" in message):
+            return provider, "quota", 0
+    if status == 429 or (provider == "Anthropic" and status == 529):
+        return provider, "overload" if status == 529 else "rate", _retry_after(error.response.headers)
+    return None
 
 
 class LLM(ABC):

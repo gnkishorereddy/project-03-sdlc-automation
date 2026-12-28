@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
+from itertools import islice
 from typing import Callable, TypedDict
 import uuid
 
@@ -20,7 +21,7 @@ from ..rag.retriever import Retrieved, Retriever
 from ..rag.vectorstore import VectorStore
 from ..rag.tokens import TokenCounter
 from ..validation import AnalyzeRequest, GenerateRequest, RequirementRequest
-from .base import LLMResponseError
+from .base import LLMCapacityError, LLMResponseError
 from .refinement import RefinementAgent
 from .requirements import RequirementExtractionAgent, requirement_batches, requirement_context
 from .test_case import TestCaseAgent
@@ -132,20 +133,43 @@ class Coordinator:
         report = state["report"]
         story_agent = UserStoryAgent(coordinator.llm, state["memory"], coordinator.long)
         stories, story_groups = [], []
-        for batch in requirement_batches(report.requirements, coordinator.s.context_char_budget,
-                                         story_agent.tokens, coordinator.s.context_token_budget):
-            remaining = state["request"].max_stories - len(stories)
-            if remaining <= 0:
-                break
+        notes = list(state["notes"])
+        limit = state["request"].max_stories
+
+        def batches(requirements):
+            return requirement_batches(requirements, coordinator.s.context_char_budget,
+                                       story_agent.tokens, coordinator.s.context_token_budget)
+
+        def generate(batch):
             context, labels = requirement_context(batch)
-            generated = story_agent.run(context, labels, remaining, state["query"], requirements=batch,
+            generated = story_agent.run(context, labels, limit - len(stories), state["query"], requirements=batch,
                                         start_index=len(stories) + 1)
             stories.extend(generated)
             if generated:
                 story_groups.append(({s.id for s in generated}, context))
+
+        for batch in batches(report.requirements):
+            if len(stories) >= limit:
+                break
+            generate(batch)
+        if len(stories) < limit:
+            missing = set(compute_requirement_coverage(report.requirements, stories, [])["requirements_without_stories"])
+            uncovered = [requirement for requirement in report.requirements if requirement.id in missing]
+            # One follow-up pass, with at most two context-bounded calls.
+            for batch in islice(batches(uncovered), 2):
+                if len(stories) >= limit:
+                    break
+                try:
+                    generate(batch)
+                except LLMResponseError as error:
+                    if not stories:
+                        raise
+                    detail = str(error) if isinstance(error, LLMCapacityError) else "The model returned an invalid response."
+                    notes.append(f"Additional story generation stopped. {detail}")
+                    break
         if not stories:
             raise ValueError("The model produced no grounded user stories from the extracted requirements.")
-        return {"stories": stories, "story_groups": story_groups}
+        return {"stories": stories, "story_groups": story_groups, "notes": notes}
 
     @staticmethod
     def _tests_stage(state: GenerationState, runtime: Runtime["Coordinator"]):
@@ -176,8 +200,9 @@ class Coordinator:
         stories, test_cases, notes = state["stories"], state["test_cases"], list(state["notes"])
         coverage = compute_coverage(stories, test_cases)
         requirement_coverage = compute_requirement_coverage(report.requirements, stories, test_cases)
-        if requirement_coverage["requirements_without_stories"]:
-            notes.append("Some extracted requirements have no story. Review requirement coverage and the max_stories limit.")
+        missing = len(requirement_coverage["requirements_without_stories"])
+        if missing:
+            notes.append(f"{missing} requirements still have no story. Review the coverage gaps and the max_stories limit.")
         result = RunResult(run_id=state.get("run_id") or uuid.uuid4().hex, query=query, stories=stories,
                            test_cases=test_cases, coverage=coverage, notes=notes,
                            citations=report.citations, requirements=report.requirements, findings=report.findings,
@@ -204,8 +229,10 @@ class Coordinator:
                         [case for case in cases if case.story_id in story_ids],
                         gaps, context, used_case_ids={case.id for case in cases},
                     )
-                except LLMResponseError:
-                    notes.append(f"Round {round_number}: invalid refinement response; existing stories and tests preserved.")
+                except LLMResponseError as error:
+                    detail = (f"{error} Existing stories and tests preserved." if isinstance(error, LLMCapacityError)
+                              else "invalid refinement response; existing stories and tests preserved.")
+                    notes.append(f"Round {round_number}: {detail}")
                     return
                 revisions = {story.id: story for story in revised_stories}
                 stories[:] = [revisions.get(story.id, story) for story in stories]

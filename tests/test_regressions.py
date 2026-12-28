@@ -4,9 +4,10 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+from httpx import Request, Response
 from pydantic import ValidationError
 
-from sdlc.agents.base import LLMResponseError
+from sdlc.agents.base import BaseAgent, LLMCapacityError, LLMResponseError
 from sdlc.agents.refinement import RefinementAgent
 from sdlc.agents.test_case import TestCaseAgent
 from sdlc.config import Settings
@@ -16,7 +17,7 @@ from sdlc.ingestion.parsers import Section
 from sdlc.integrations.factory import get_connector
 from sdlc.llm import MockLLM, get_llm
 from sdlc.memory import ShortTermMemory
-from sdlc.models import TestCase, UserStory
+from sdlc.models import RequirementStoriesResponse, TestCase, UserStory
 from sdlc.rag.embeddings import get_embedder
 from sdlc.rag.vectorstore import VectorStore
 
@@ -244,6 +245,65 @@ def test_schema_retry_can_recover(coord):
             return super().complete(*args, **kwargs)
     coord.llm = RetryLLM()
     assert coord.run("login", max_stories=1).stories
+
+
+@pytest.mark.parametrize("provider, status, headers, expected_wait", [
+    ("openai", 429, {"retry-after-ms": "1500"}, 1.5),
+    ("anthropic", 429, {"retry-after": "3"}, 3),
+    ("anthropic", 529, {}, 1),
+])
+def test_transient_provider_limit_retries_and_recovers(coord, monkeypatch, provider, status, headers, expected_wait):
+    from anthropic import APIStatusError as AnthropicError
+    from openai import APIStatusError as OpenAIError
+
+    error_type = OpenAIError if provider == "openai" else AnthropicError
+    response = Response(status, headers=headers, request=Request("POST", "https://example.invalid"))
+    responses = iter([error_type("temporary failure", response=response, body={}), '{"stories":[]}'])
+    sleeps = []
+
+    def complete(*args, **kwargs):
+        value = next(responses)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(coord.llm, "complete", complete)
+    monkeypatch.setattr("sdlc.agents.base.time.sleep", sleeps.append)
+    agent = BaseAgent(coord.llm, ShortTermMemory(), coord.long)
+    assert not agent._ask("stories", "Return JSON", "", {}, RequirementStoriesResponse).stories
+    assert sleeps == [expected_wait]
+
+
+@pytest.mark.parametrize("provider,status,body,headers,expected_waits,error_text", [
+    ("openai", 429, {"code": "insufficient_quota"}, {}, [], "OpenAI API quota"),
+    ("openai", 429, {"error": {"code": "project_spend_limit_exceeded"}}, {}, [], "OpenAI API quota"),
+    ("anthropic", 400, {"error": {"details": {"error_code": "enforced_spend_limit_reached"}}},
+     {}, [], "Anthropic API quota"),
+    ("anthropic", 400, {"error": {"message": "Your credit balance is too low."}},
+     {}, [], "Anthropic API quota"),
+    ("openai", 429, {}, {}, [1, 2, 4], "OpenAI API is rate limited"),
+    ("anthropic", 429, {}, {"retry-after": "30"}, [], "Retry in at least 30 seconds"),
+])
+def test_provider_limit_reports_safe_error_with_a_bounded_retry_budget(
+        coord, monkeypatch, provider, status, body, headers, expected_waits, error_text):
+    from anthropic import APIStatusError as AnthropicError
+    from openai import APIStatusError as OpenAIError
+
+    error_type = OpenAIError if provider == "openai" else AnthropicError
+    response = Response(status, headers=headers, request=Request("POST", "https://example.invalid"))
+    calls, sleeps = [], []
+
+    def complete(*args, **kwargs):
+        calls.append(True)
+        raise error_type("raw provider data", response=response, body=body)
+
+    monkeypatch.setattr(coord.llm, "complete", complete)
+    monkeypatch.setattr("sdlc.agents.base.time.sleep", sleeps.append)
+    agent = BaseAgent(coord.llm, ShortTermMemory(), coord.long)
+    with pytest.raises(LLMCapacityError, match=error_text) as exc:
+        agent._ask("stories", "Return JSON", "", {}, RequirementStoriesResponse)
+    assert "raw provider data" not in str(exc.value)
+    assert sleeps == expected_waits and len(calls) == len(sleeps) + 1
 
 
 @pytest.mark.parametrize("failure", ["parse", "empty", "embed", "vectors", "write", "fsync", "rename"])

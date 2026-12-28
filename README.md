@@ -464,9 +464,11 @@ that the model identified every requirement. Oversized atomic requirements/table
 Complex PDF layouts remain heuristic; scanned pages require explicitly enabled optional OCR.
 
 `max_stories` remains a total run limit (1-20). It does not truncate extracted requirements.
-Unrepresented requirements remain in the saved result and coverage report with an explanatory
-note. Standalone extraction reports can be downloaded/saved; generation saves the full requirement
-and analysis snapshot inside `output/runs/<run_id>.json`.
+When the first pass leaves room under that limit, the story agent attempts up to two additional
+batches containing only requirements without a validated story. Remaining gaps stay in the
+saved result and appear in the React **Requirements** and **Traceability** pages.
+Standalone extraction reports can be downloaded, and generation saves the full requirement and
+analysis snapshot inside `output/runs/<run_id>.json`.
 
 ### 5. Read requirement coverage correctly
 
@@ -957,9 +959,14 @@ files separately if you need to retain them across checkouts.
 Task instructions are centralized in `sdlc/agents/prompts.py`. The specialized extraction,
 story, test, refinement and review agents keep their Pydantic validation, grounding checks and
 memory. Agent prompts and real chat models use LangChain. The offline provider still uses
-deterministic heuristics for teaching. Provider failures and malformed output receive one bounded
-agent retry. `LLM_TIMEOUT_SECONDS` configures the real provider calls. The provider SDKs run with
-their automatic retries disabled.
+deterministic heuristics for teaching. Malformed output and other provider failures retain one
+agent retry. Temporary OpenAI and Anthropic rate limits, including Anthropic overload responses,
+allow up to three additional attempts with exponential backoff. A provider's retry delay is
+honored within an eight-second wait cap. Longer delays and exhausted retries are reported to
+the caller. Billing and quota failures are reported immediately. `LLM_TIMEOUT_SECONDS`
+configures individual requests, and the SDKs' automatic retries stay disabled.
+[OpenAI error codes](https://developers.openai.com/api/docs/guides/error-codes)
+[Anthropic error codes](https://platform.claude.com/docs/en/api/errors)
 
 Workflow metrics record wall-clock latency, call outcomes and input/output token estimates using the
 configured tokenizer. Counts are **local estimates**, not provider billing usage. Quality review

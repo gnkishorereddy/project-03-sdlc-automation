@@ -48,12 +48,12 @@ type Project = {
   settings: { integration_mode: string };
 };
 type State = {
-  run: RequirementDetailsData & {
+  run: Omit<RequirementDetailsData, "requirements"> & {
     run_id: string;
     requirements: Artifact[];
     stories: Artifact[];
     test_cases: Artifact[];
-    requirement_coverage: { traceability: unknown[] };
+    requirement_coverage: { traceability: unknown[]; requirements_without_stories?: string[] };
     coverage: { percent: number };
     [key: string]: unknown;
   };
@@ -316,6 +316,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const pollingIds = jobs.filter(isActive).map((job) => job.id).sort().join(",");
   const ingestionActive = [...pendingUploads, ...jobs].some((job) => job.kind === "ingestion" && isActive(job));
   const needsManualReview = state?.semantic_review.method === "review_incomplete";
+  const uncoveredIds = new Set(state?.requirements_only ? [] : state?.run.requirement_coverage?.requirements_without_stories);
+  const uncoveredRequirements = state?.run.requirements?.filter((requirement) => uncoveredIds.has(requirement.id)) ?? [];
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
@@ -712,7 +714,9 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {needsManualReview && tab !== "Traceability" && (
               <section className="review-notice" role="status">
                 <strong>Needs manual review</strong>
-                <p>The generated snapshot is available. Some criteria still need semantic review.</p>
+                <p>{typeof state?.semantic_review.warning === "string"
+                  ? state.semantic_review.warning
+                  : "The generated snapshot is available. Some criteria still need semantic review."}</p>
                 <button type="button" onClick={() => { setEditing(null); setTab("Traceability"); }}>
                   Open quality review
                 </button>
@@ -892,6 +896,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 {!hasDocuments && <small>Upload a source document in Documents to start.</small>}
               </section>
             )}
+            {(tab === "Requirements" || tab === "Traceability") && uncoveredRequirements.length > 0 && (
+              <section className="review-notice">
+                <h2>{uncoveredRequirements.length} requirements without a story</h2>
+                <details open={tab === "Traceability"}>
+                  <summary>View uncovered requirements</summary>
+                  <ul>{uncoveredRequirements.map((requirement) => (
+                    <li key={requirement.id}><strong>{requirement.id}</strong> {String(requirement.text)}</li>
+                  ))}</ul>
+                </details>
+              </section>
+            )}
             {!state && tab !== "Requirements" && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "History", "Exports"].includes(tab)) && (
               <section>
                 Generate a workflow to review requirements, stories and tests.
@@ -915,6 +930,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         <span className={`badge status-${status}`}>
                           {status}
                         </span>
+                        {kind === "requirements" && uncoveredIds.has(a.id) && <span className="badge">No story</span>}
                       </div>
                       <small>
                         {a.id} ? version {state.versions[kind + ":" + a.id]}

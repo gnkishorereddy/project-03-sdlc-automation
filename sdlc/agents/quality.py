@@ -4,7 +4,7 @@ import json
 from pydantic import Field
 from ..models import ValidatedModel, Text
 from ..coverage import validated_test_mappings
-from .base import BaseAgent, LLMResponseError
+from .base import BaseAgent, LLMCapacityError, LLMResponseError
 from .prompts import REVIEW_PROMPT
 
 MANUAL_REVIEW = "AI review could not check every criterion. Inspect the artifacts manually or retry the review."
@@ -28,6 +28,7 @@ class QualityReviewAgent(BaseAgent):
         rows = []
         mock = self.settings.llm_provider.lower() == "mock"
         incomplete = False
+        warning = MANUAL_REVIEW
         for story in run.stories:
             for i, criterion in enumerate(story.acceptance_criteria):
                 cases = [case for case, owner, index in mappings if owner.id == story.id and index == i]
@@ -51,9 +52,11 @@ class QualityReviewAgent(BaseAgent):
                         {"criterion": criterion, "tests": [c.model_dump() for c in cases]}, Judgments,
                         structured=True,
                     )
-                except LLMResponseError:
+                except LLMResponseError as error:
                     if not allow_incomplete:
                         raise
+                    if isinstance(error, LLMCapacityError):
+                        warning = f"{error} {MANUAL_REVIEW}"
                     result = None
                 if result is not None:
                     returned = [judgment.test_id for judgment in result.judgments]
@@ -75,4 +78,4 @@ class QualityReviewAgent(BaseAgent):
                     criteria=rows, verified_percent=round(100 * sum(r["status"] == "model_verified" for r in rows) / len(rows), 2) if rows else 0,
                     grounded_requirement_ids=grounded, groundedness_percent=round(100 * len(grounded) / len(run.requirements), 2) if run.requirements else 0,
                     limitations="Model-assisted judgments require human review; no software tests are executed",
-                    **({"warning": MANUAL_REVIEW} if incomplete else {}))
+                    **({"warning": warning} if incomplete else {}))

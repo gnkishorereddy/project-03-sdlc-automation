@@ -45,6 +45,7 @@ USER_STORY_INSTR = (
     '"acceptance_criteria":["Given..., when..., then..."],"priority":"Must|Should|Could","sources":["S1"],'
     '"requirement_ids":["REQ-..."],"criterion_requirement_ids":[["REQ-..."]]}]}. '
     "Max items = INPUT_JSON.max_items. Each story needs 2-4 testable criteria. "
+    "Prioritize covering distinct supplied requirements within the story limit. "
     "Each criterion must cite one or more supplied requirement ids, in a parallel list matching criterion order. "
     "Build criterion_requirement_ids first, then set requirement_ids to exactly the unique ids from those links. "
     "Leave a requirement out of the story if no criterion tests it. Do not invent requirement ids. "
