@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from .auth import require_user, router as auth_router
 from .agents.base import LLMResponseError
 from .agents.coordinator import Coordinator
+from .config import Settings, standalone_directory
 from .ingestion.chunking import document_id
 from .integrations.base import to_csv
 from .integrations.factory import get_connector
@@ -23,7 +24,8 @@ from .validation import (AnalyzeRequest, DocType, GenerateRequest, Limit, Requir
 app = FastAPI(title="AI SDLC Automation", version="1.0")
 app.include_router(auth_router)
 protected = APIRouter(dependencies=[Depends(require_user)])
-coord = Coordinator()
+_settings = Settings()
+coord = Coordinator(_settings, workspace=standalone_directory(_settings.data_dir))
 
 
 SearchReq = SearchRequest

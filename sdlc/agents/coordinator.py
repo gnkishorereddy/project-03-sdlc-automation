@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 class GenerationState(TypedDict, total=False):
     run_id: str
+    persist: bool
     request: GenerateRequest
     filters: dict | None
     retrieval_options: dict | None
@@ -46,14 +47,14 @@ class GenerationState(TypedDict, total=False):
 
 
 class Coordinator:
-    def __init__(self, settings: Settings | None = None, rebuild_embeddings=False):
+    def __init__(self, settings: Settings | None = None, rebuild_embeddings=False, *, workspace=None):
         self.s = settings or Settings()
+        self.workspace = workspace or self.s.data_dir
         self.embedder = get_embedder(self.s)
-        self.store = VectorStore(self.s.data_dir / "index", self.embedder, rebuild=rebuild_embeddings)
+        self.store = VectorStore(self.workspace / "index", self.embedder, rebuild=rebuild_embeddings)
         self.retriever = Retriever(self.store, self.s.context_char_budget, self.s)
-        self.long = LongTermMemory(self.s.data_dir / "long_term_memory.json", self.embedder, self.s, rebuild=rebuild_embeddings)
+        self.long = LongTermMemory(self.workspace / "long_term_memory.json", self.embedder, self.s, rebuild=rebuild_embeddings)
         self.llm = get_llm(self.s)
-        (self.s.data_dir / "runs").mkdir(exist_ok=True)
 
     def extract_requirements(self, query: str | None = None, k: int = 8, filters: dict | None = None,
                              mode: str = "document", analyze: bool = True, retrieval_options=None, *,
@@ -96,11 +97,11 @@ class Coordinator:
 
     def run(self, query: str | None = None, max_stories: int = 8, k: int = 8, filters: dict | None = None,
             max_refine_rounds: int = 2, mode: str = "query", retrieval_options=None, *,
-            report: RequirementReport | None = None, run_id: str | None = None) -> RunResult:
+            report: RequirementReport | None = None, run_id: str | None = None, persist: bool = True) -> RunResult:
         req = GenerateRequest(query=query, max_stories=max_stories, k=k, max_refine_rounds=max_refine_rounds,
                               mode=mode, doc=(filters or {}).get("doc"), doc_type=(filters or {}).get("doc_type"))
         state: GenerationState = {
-            "request": req, "filters": filters, "retrieval_options": retrieval_options,
+            "request": req, "filters": filters, "retrieval_options": retrieval_options, "persist": persist,
         }
         if report is not None:
             state["report"] = report
@@ -207,7 +208,8 @@ class Coordinator:
                            test_cases=test_cases, coverage=coverage, notes=notes,
                            citations=report.citations, requirements=report.requirements, findings=report.findings,
                            requirement_coverage=requirement_coverage, scope=report.scope)
-        write_text(coordinator.s.data_dir / "runs" / f"{result.run_id}.json", result.model_dump_json(indent=2))
+        if state["persist"]:
+            write_text(coordinator.workspace / "runs" / f"{result.run_id}.json", result.model_dump_json(indent=2))
         coordinator.long.remember(f"Run for '{query}' produced {len(result.stories)} stories, "
                                   f"{len(result.test_cases)} tests, {result.coverage['percent']}% mapped coverage (not semantically verified).", kind="run")
         return {"result": result}
@@ -242,7 +244,7 @@ class Coordinator:
     def load_run(self, run_id: str) -> RunResult:
         if not run_id or any(c not in "0123456789abcdef" for c in run_id) or len(run_id) not in (8, 32):
             raise ValueError("Invalid run id")
-        return RunResult(**json.loads((self.s.data_dir / "runs" / f"{run_id}.json").read_text(encoding="utf-8")))
+        return RunResult(**json.loads((self.workspace / "runs" / f"{run_id}.json").read_text(encoding="utf-8")))
 
     def ingest_file(self, path, doc_type: str = "BRD", name: str | None = None, ocr: bool | None = None,
                     progress: Callable[[str], None] | None = None) -> int:

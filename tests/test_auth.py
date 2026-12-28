@@ -9,8 +9,8 @@ import pytest
 from sdlc import auth
 
 
-def stored_users(tmp_path):
-    with closing(sqlite3.connect(tmp_path / "users.sqlite3")) as db:
+def stored_users(root):
+    with closing(sqlite3.connect(root / "users.sqlite3")) as db:
         db.row_factory = sqlite3.Row
         return {row["username"]: dict(row) for row in db.execute("SELECT * FROM users")}
 
@@ -30,6 +30,7 @@ def test_login_never_creates_accounts(anonymous, tmp_path):
     assert result.status_code == 401
     assert not (tmp_path / "users.json").exists()
     assert not (tmp_path / "users.sqlite3").exists()
+    assert not (tmp_path / "data" / "users.sqlite3").exists()
 
 
 def test_password_store_and_invalid_login(client, tmp_path):
@@ -37,7 +38,7 @@ def test_password_store_and_invalid_login(client, tmp_path):
         result = client.post("/auth/login", json={"username": name, "password": password})
         assert result.status_code == 401
         assert result.json()["detail"] == "Invalid username or password"
-    account = stored_users(tmp_path)["teacher"]
+    account = stored_users(tmp_path / "data")["teacher"]
     assert "lesson-secret" not in account.values()
     assert account["pbkdf2_sha256"] == auth._derive("lesson-secret", account["salt"], account["iterations"])
     assert not (tmp_path / "users.json").exists()
@@ -53,7 +54,7 @@ def test_signup_and_login(anonymous, tmp_path):
     for name in ["Student", "student"]:
         assert anonymous.post("/auth/signup", json={"username": name, "password": "overwritten"}).status_code == 409
     assert anonymous.post("/auth/login", json=data).is_success
-    assert set(stored_users(tmp_path)) == {"student"}
+    assert set(stored_users(tmp_path / "data")) == {"student"}
 
 
 def test_sqlite_prevents_unicode_casefold_duplicates(anonymous, tmp_path):
@@ -63,7 +64,7 @@ def test_sqlite_prevents_unicode_casefold_duplicates(anonymous, tmp_path):
     assert anonymous.post("/auth/signup", json={
         "username": "STRASSE", "password": "lesson-two",
     }).status_code == 409
-    assert set(stored_users(tmp_path)) == {"Straße"}
+    assert set(stored_users(tmp_path / "data")) == {"Straße"}
 
 
 def test_existing_json_accounts_migrate_on_login(anonymous, tmp_path):

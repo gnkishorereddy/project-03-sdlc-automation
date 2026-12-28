@@ -20,12 +20,14 @@ from .agents.quality import QualityReviewAgent
 from .agents.user_story import UserStoryAgent
 from .agents.test_case import TestCaseAgent
 from .agents.requirements import requirement_context
+from .config import input_directory
 from .coverage import compute_coverage, compute_requirement_coverage
 from .ingestion.chunking import document_id
 from .integrations.factory import get_connector
 from .memory import ShortTermMemory
 from .models import RequirementReport, RunResult, acceptance_criterion_ids
 from .persistence import identifier, write_bytes, write_json, read_json
+from .storage import document_folder, free_folder, job_filename, label, run_directory, safe_path
 from .telemetry import current
 from .validation import GenerateRequest, RequirementRequest, metadata_filters, retrieval_options
 
@@ -41,13 +43,13 @@ logger = logging.getLogger(__name__)
 class Workbench:
     def __init__(self, settings):
         self.settings = settings
-        self.root = settings.data_dir / "projects"
+        self.root = settings.data_dir.resolve() / "projects"
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = RLock()
         self.locks, self.coordinators, self.futures = {}, {}, {}
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sdlc")
         self.capacity = BoundedSemaphore(8)
-        for file in self.root.glob("*/jobs/*.json"):
+        for file in [*self.root.glob("*/jobs/*.json"), *self.root.glob("*/activity/*.json")]:
             job = self.read(file)
             if job["status"] in ACTIVE_JOB_STATUSES:
                 job.update(status="interrupted", error="Server stopped; review any saved results before submitting again")
@@ -58,12 +60,12 @@ class Workbench:
         return read_json(path)
 
     def path(self, project):
-        path = self.root / identifier(project)
-        if path.resolve().parent != self.root.resolve():
-            raise ValueError("Project path escaped storage root")
-        if not (path / "project.json").exists():
-            raise FileNotFoundError("Project not found")
-        return path
+        identifier(project)
+        for metadata in self.root.glob("*/project.json"):
+            safe_path(metadata)
+            if self.read(metadata)["id"] == project:
+                return metadata.parent
+        raise FileNotFoundError("Project not found")
 
     def project_lock(self, project):
         with self.lock:
@@ -72,7 +74,9 @@ class Workbench:
     def create(self, name):
         project = uuid.uuid4().hex
         data = dict(id=project, name=name, created=time.time(), settings={"integration_mode": "mock"})
-        write_json(self.root / project / "project.json", data)
+        with self.lock:
+            folder = free_folder(self.root, label(name, "project", limit=26))
+            write_json(folder / "project.json", data)
         return data
 
     def projects(self):
@@ -97,29 +101,62 @@ class Workbench:
     def delete(self, project):
         with self.project_lock(project):
             folder = self.path(project)
-            if any(self.read(p)["status"] in ACTIVE_JOB_STATUSES for p in folder.glob("jobs/*.json")):
+            if any(self.read(p)["status"] in ACTIVE_JOB_STATUSES for p in self.job_paths(project)):
                 raise ValueError("Wait for active jobs before deleting a project")
             if folder.resolve().parent != self.root.resolve() or folder.is_symlink():
                 raise ValueError("Unsafe project deletion path")
             coordinator = self.coordinators.pop(project, None)
             if coordinator is not None:
                 coordinator.store.close()
+            uploads = self.upload_directory(project)
+            if uploads.exists():
+                shutil.rmtree(uploads)
             shutil.rmtree(folder)
             return {"deleted": project}
 
     def state_path(self, project, run):
-        return self.path(project) / "artifacts" / (identifier(run) + ".json")
+        folder = self.path(project)
+        run = identifier(run)
+        legacy = folder / "artifacts" / (run + ".json")
+        if legacy.is_file():
+            return safe_path(legacy)
+        for path in folder.glob(f"runs/*-{run[:8]}/workflow.json"):
+            if self.read(safe_path(path))["run"]["run_id"] == run:
+                return path
+        raise FileNotFoundError("Workflow snapshot not found")
+
+    def snapshot_paths(self, project):
+        folder = self.path(project)
+        return [*folder.glob("runs/*/workflow.json"), *folder.glob("artifacts/*.json")]
+
+    def run_artifact(self, project, run, kind):
+        snapshot = self.state_path(project, run)
+        if snapshot.name == "workflow.json":
+            return safe_path(snapshot.parent / kind)
+        folder = snapshot.parent.parent
+        legacy = {
+            "delivery.json": folder / "engineering" / snapshot.name,
+            "code": folder / "generated_code" / snapshot.stem,
+            "exports": folder / "exports" / snapshot.stem,
+        }
+        return safe_path(legacy[kind])
 
     def state(self, project, run):
         return self.read(self.state_path(project, run))
 
     def save(self, project, state):
-        write_json(self.state_path(project, state["run"]["run_id"]), state)
+        try:
+            path = self.state_path(project, state["run"]["run_id"])
+        except FileNotFoundError:
+            path = run_directory(self.path(project), state) / "workflow.json"
+            if path.exists():
+                raise ValueError("Workflow folder name conflicts with an existing snapshot")
+        write_json(safe_path(path), state)
 
     def runs(self, project):
         return sorted([dict(run_id=s["run"]["run_id"], query=s["run"]["query"], revision=s["revision"],
                      created=s["created"], requirements_only=s.get("requirements_only", False))
-                     for s in (self.read(p) for p in self.path(project).glob("artifacts/*.json"))], key=lambda row: row["created"])
+                     for s in (self.read(safe_path(p)) for p in self.snapshot_paths(project))], key=lambda row: row["created"])
 
     @staticmethod
     def _new_snapshot(run):
@@ -148,7 +185,7 @@ class Workbench:
                     run_id = saved.run_id
                 run = coordinator.run(request.query, request.max_stories, request.k,
                     metadata_filters(request), request.max_refine_rounds, request.mode, retrieval_options(request),
-                    report=report, run_id=run_id)
+                    report=report, run_id=run_id, persist=False)
                 progress("quality review")
                 review = QualityReviewAgent(coordinator.llm, ShortTermMemory(), coordinator.long).run(
                     run, allow_incomplete=True,
@@ -295,11 +332,11 @@ class Workbench:
             lambda state, elapsed: {"run_id": state["run"]["run_id"]},
         )
 
+    def upload_directory(self, project):
+        return safe_path(input_directory(self.settings.data_dir).resolve() / "uploads" / self.path(project).name)
+
     def _originals_directory(self, project, name):
-        folder = self.path(project).resolve() / "documents" / document_id(name)
-        if folder.resolve() != folder:
-            raise ValueError("Unsafe original document directory")
-        return folder
+        return safe_path(self.upload_directory(project) / document_folder(name))
 
     def ingest_document(self, project, path, doc_type, name, ocr=None, progress=None):
         if (not name or PureWindowsPath(name).name != name or PureWindowsPath(name).is_reserved()
@@ -327,6 +364,9 @@ class Workbench:
             removed = self.coordinator(project).store.delete_doc(name)
             if folder.exists():
                 shutil.rmtree(folder)
+            legacy = safe_path(self.path(project) / "documents" / document_id(name))
+            if legacy.exists():
+                shutil.rmtree(legacy)
             return removed
 
     def ingest_job(self, project, path, doc_type, name, ocr=None):
@@ -372,13 +412,16 @@ class Workbench:
     def _ingestion_progress(stage):
         return round(100 * INGESTION_STAGES.index(stage) / (len(INGESTION_STAGES) - 1))
 
+    def job_paths(self, project):
+        folder = self.path(project)
+        return [*folder.glob("activity/*.json"), *folder.glob("jobs/*.json")]
+
     def _submit_background_job(self, project, kind, work, completion, cleanup=None,
                                document=None, doc_type=None):
         self.path(project)
         if not self.capacity.acquire(blocking=False):
             raise ValueError("Job queue is full; retry later")
         job_id = uuid.uuid4().hex
-        path = self.path(project) / "jobs" / (job_id + ".json")
         now = time.time()
         data = dict(id=job_id, kind=kind, status="queued", stage="queued", progress=0, created=now)
         if kind == "ingestion":
@@ -388,6 +431,7 @@ class Workbench:
                 events=[dict(stage="uploading", status="completed", at=now, elapsed_seconds=0)],
             )
             logger.info("Document ingestion stage uploading: %s", document)
+        path = safe_path(self.path(project) / "activity" / job_filename(data))
         try:
             write_json(path, data)
         except BaseException:
@@ -674,9 +718,9 @@ class Workbench:
                 destination = json.dumps([connector.base, scope])
             ledger = list(state["publications"])
             current_path = self.state_path(project, run_id)
-            for path in self.path(project).glob("artifacts/*.json"):
+            for path in self.snapshot_paths(project):
                 if path != current_path:
-                    ledger.extend(self.read(path)["publications"])
+                    ledger.extend(self.read(safe_path(path))["publications"])
             latest = {p["key"]: p for p in ledger if p["status"] != "failed"}
             unresolved = {p["key"] for p in ledger if p["status"] in {"pending", "uncertain"}}
             results = []

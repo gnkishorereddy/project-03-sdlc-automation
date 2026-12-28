@@ -32,16 +32,18 @@ npm.cmd --prefix frontend run build
 
 ### Storage and upgrade
 
-Runtime files live in `output/` by default. If this checkout has an existing `data/`
-workspace, stop the API and run `.venv\Scripts\python.exe cli.py migrate-output` from
-the repository root before first starting this version. The command moves the entire
-workspace together and refuses to overwrite an existing `output/`. Set `DATA_DIR`
-only when deploying with a different storage root.
+Accounts and original uploads live in `data/`. Generated workflows, code, exports
+and retrieval workspaces live in `output/`. To organize an existing checkout, stop
+the API and run `.venv\Scripts\python.exe cli.py organize-storage`. If upgrading from the
+oldest layout with the entire workspace under `data/`, run `cli.py migrate-output` first.
+The migration keeps project and run IDs, source versions, and approval history. It refuses
+to overwrite existing files. When `DATA_DIR` points to a custom output root, original inputs
+and accounts live in its `data/` subdirectory. This keeps the Docker named volume intact.
 
 Chroma stores its SQLite catalog and vector segment files on disk in `index/chroma/`
 inside each workspace. The first open migrates a prior index snapshot to Chroma without
-requiring document uploads. Account records, approvals and other application artifacts
-remain in their existing JSON formats. [Chroma storage layout](https://cookbook.chromadb.dev/core/storage-layout/)
+requiring document uploads. Accounts use SQLite. Approvals and workflow snapshots use JSON.
+[Chroma storage layout](https://cookbook.chromadb.dev/core/storage-layout/)
 
 ### 2. Run the API and workbench
 
@@ -70,7 +72,7 @@ Use 3–32 letters, digits, dots, underscores or hyphens for the username and an
 `POST /auth/signup` with `username` and `password` and returns a bearer token.
 Registration is open to anyone who can reach the API, including access to all shared projects.
 
-The first successful signup creates `DATA_DIR/users.sqlite3` (default `output/users.sqlite3`).
+The first successful signup creates `data/users.sqlite3` in the default local layout.
 The `users` table stores usernames, a random salt per account and PBKDF2-HMAC-SHA256
 password hashes (600,000 iterations). The first login or signup after an upgrade imports
 existing `users.json` accounts and removes the legacy file after the SQLite transaction commits.
@@ -100,7 +102,7 @@ so restarting the API signs everyone out.
    and a `raise SystemExit(main())` guard, and up to seven
    optional flat modules named in the approved plan. Edit, reject or regenerate files before approving.
    Preview source and new-file diffs in Delivery. Workflow state stays under `engineering/`.
-   The workbench also writes readable Python copies under `output/projects/<project-id>/generated_code/<run-id>/`.
+   The workbench writes readable Python copies in the run's `code/` directory.
    Use **Download generated code (ZIP)** in Delivery to get the current source and any generated tests.
    To work on your own copy, extract the ZIP into a separate folder.
 4. Generate and approve **Code review**. With a live provider the review checks the generated
@@ -158,8 +160,8 @@ severity, status and the authenticated activity timeline.
 3. Review requirements, stories and test cases.
 4. Approve upstream requirements, then approved stories, then approved test cases.
 5. Publish from **Integrations** in mock mode. Project-scoped mock Jira writes story-shaped records to
-   `output/projects/<project-id>/workspace/exports/jira/`; mock TestRail writes case-shaped records to
-   `output/projects/<project-id>/workspace/exports/testrail/`.
+   the project's `workspace/exports/jira/`; mock TestRail writes case-shaped records to
+   `workspace/exports/testrail/`.
 
 Source changes invalidate downstream approval and prevent publishing until a new reviewed
 run is generated. Editing a snapshot increments its revision and clears stale approvals.
@@ -178,8 +180,8 @@ Open http://127.0.0.1:8000/workbench/.
 
 | Target | Mock behavior | Real behavior |
 | --- | --- | --- |
-| Jira | Writes project-scoped local JSON under `output/projects/<project-id>/workspace/exports/jira/` | REST `POST /rest/api/3/issue` creates Jira Story issues |
-| TestRail | Writes project-scoped local JSON under `output/projects/<project-id>/workspace/exports/testrail/` | REST `POST /index.php?/api/v2/add_case/{section}` creates cases |
+| Jira | Writes local JSON under the project's `workspace/exports/jira/` | REST `POST /rest/api/3/issue` creates Jira Story issues |
+| TestRail | Writes local JSON under the project's `workspace/exports/testrail/` | REST `POST /index.php?/api/v2/add_case/{section}` creates cases |
 | Generic `mock` | Legacy combined JSON export; retained for API compatibility | Not applicable |
 
 Mock publishing only demonstrates payloads and local audit persistence. It does not test
@@ -470,7 +472,7 @@ When the first pass leaves room under that limit, the story agent attempts up to
 batches containing only requirements without a validated story. Remaining gaps stay in the
 saved result and appear in the React **Requirements** and **Traceability** pages.
 Standalone extraction reports can be downloaded, and generation saves the full requirement and
-analysis snapshot inside `output/runs/<run_id>.json`.
+analysis snapshot inside `output/standalone/runs/<run_id>.json` for the standalone CLI and API.
 
 ### 5. Read requirement coverage correctly
 
@@ -878,22 +880,27 @@ groundedness reporting can decrease when edited text no longer directly matches 
 
 ### Projects, persistence and jobs
 
-The default root is `output/`, with `users.sqlite3`, root CLI runs and indexes, and
-evaluation reports under `evaluation/`. Project data lives in
-`output/projects/<project-id>/`:
+Project folder names come from the project title. A run folder starts with its UTC
+timestamp and source or query name, followed by a short suffix to distinguish runs.
+The IDs used by the API stay in the records. Renaming a project in the UI keeps its
+existing storage folder stable.
 
 ```text
-project.json                  name and project integration mode
-workspace/index/chroma/      chroma.sqlite3 and vector segment files
-workspace/index/index.npz     collection pointer, recovery vectors and archived citations
-workspace/long_term_memory.json
-workspace/exports/MOCK-*.json  simulated external records
-workspace/runs/*.json          generation snapshots
-artifacts/<run-id>.json        current reviewed snapshot, previous versions, approvals and publish ledger
-generated_code/<run-id>/      generated source and test files
-documents/<doc-id>/vN.ext    original uploaded bytes for each document version
-exports/<run-id>/             CSV and ZIP copies created when downloaded
-jobs/<job-id>.json             durable job status/progress/result/error
+data/
+  users.sqlite3
+  uploads/<project-name>/<document-name>/vN.ext
+output/
+  projects/<project-name>/
+    project.json
+    runs/<date-time>_<source-or-query>-<suffix>/
+      workflow.json      requirements, stories, tests, approvals and publish history
+      delivery.json      design, code review and test execution results
+      code/              generated source and test files
+      exports/           CSV and ZIP copies created when downloaded
+    activity/            timestamped upload, extraction and generation jobs
+    workspace/           Chroma, index snapshots, reviewer memory and mock integration records
+  standalone/            standalone API and CLI workspace
+  evaluation/            generated evaluation reports
 ```
 
 Atomic UTF-8 writes use temporary files, flush/fsync and replacement. JSON readers share the same
@@ -954,7 +961,7 @@ then reconcile with its actual id, or explicitly confirm absence to permit anoth
 prevents blind duplicate creation but does **not** claim distributed exactly-once delivery. Changed
 artifact content can create a new external artifact; existing remote records are not silently updated.
 
-Git ignores `output/`. Back up local project
+Git ignores `output/` and runtime files under `data/`. Back up both directories for local project
 files separately if you need to retain them across checkouts.
 
 ### Prompts, state, retries and evaluation

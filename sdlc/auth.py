@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, SecretStr
 
-from .config import data_directory
+from .config import data_directory, input_directory
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 bearer = HTTPBearer(auto_error=False)
@@ -82,8 +82,16 @@ def _user_database(root):
             yield db
 
 
+def _account_root():
+    output = data_directory()
+    # Existing installs can continue signing in until the offline layout migration runs.
+    if (output / "users.sqlite3").exists() or (output / "users.json").exists():
+        return output
+    return input_directory(output)
+
+
 def _find_user(username):
-    root = data_directory()
+    root = _account_root()
     if not (root / "users.sqlite3").exists() and not (root / "users.json").exists():
         return None
     with _user_database(root) as db:
@@ -131,7 +139,7 @@ def signup(data: Login, response: Response):
     if not 8 <= len(password) <= 128 or not password.strip():
         raise HTTPException(422, "Use a password of 8–128 characters.")
     values = _account_values(username, _record(password))
-    with _user_database(data_directory()) as db:
+    with _user_database(_account_root()) as db:
         if db.execute(_insert_user, values).rowcount != 1:
             raise HTTPException(409, "Username already taken")
     return _session(username, response)

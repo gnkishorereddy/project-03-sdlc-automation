@@ -133,7 +133,7 @@ def test_background_job_records_completion_and_failures(bench):
     value, project = bench
     job = value.job(project, GenerateRequest(mode='document', max_stories=1))
     value.futures[job['id']].result(timeout=20)
-    path = value.path(project) / 'jobs' / (job['id']+'.json')
+    path = next(p for p in value.job_paths(project) if value.read(p)["id"] == job["id"])
     for _ in range(500):
         saved = value.read(path)
         if saved['status'] in {'completed','failed'}:
@@ -181,7 +181,7 @@ def test_invalid_ai_review_saves_job_snapshot_and_allows_retry(bench, monkeypatc
     monkeypatch.setattr(coordinator.llm, "complete", complete)
     job = value.job(project, GenerateRequest(mode="document", max_stories=1))
     value.futures[job["id"]].result(timeout=20)
-    saved_job = value.read(value.path(project) / "jobs" / (job["id"] + ".json"))
+    saved_job = next(value.read(p) for p in value.job_paths(project) if value.read(p)["id"] == job["id"])
     assert saved_job["status"] == "completed", saved_job
     run_id = saved_job["run_id"]
     snapshot = value.state(project, run_id)
@@ -418,7 +418,7 @@ def test_delivery_python_files_and_zip_follow_current_stages(client):
         assert response.is_success, response.text
         workflow = response.json()
 
-    folder = workbench.path(project) / "generated_code" / run
+    folder = workbench.run_artifact(project, run, "code")
     for stage in ("design", "development", "review"):
         step(stage, "generate")
         step(stage, "approve")
@@ -429,7 +429,7 @@ def test_delivery_python_files_and_zip_follow_current_stages(client):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
     assert response.headers["content-disposition"] == f'attachment; filename="generated-code-{run}.zip"'
-    saved_zip = workbench.path(project) / "exports" / run / "generated-code.zip"
+    saved_zip = workbench.run_artifact(project, run, "exports") / "generated-code.zip"
     assert saved_zip.read_bytes() == response.content
     with ZipFile(BytesIO(response.content)) as archive:
         assert set(archive.namelist()) == {"app.py", "test_app.py"}

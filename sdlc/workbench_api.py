@@ -16,7 +16,8 @@ from . import delivery, engineering
 from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
 from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
-from .persistence import export_path, write_json, write_text
+from .persistence import write_json, write_text
+from .storage import safe_path
 from .validation import (AnalyzeRequest, GenerateFromRequirementsRequest, GenerateRequest, RequirementRequest,
                          SearchRequest, SnapshotRevision, metadata_filters, retrieval_options)
 from .workbench import Workbench
@@ -183,7 +184,7 @@ def submit(project: str, req: GenerateRequest):
 
 @router.get("/{project}/jobs")
 def jobs(project: str):
-    return invoke(lambda: [service().read(p) for p in service().path(project).glob("jobs/*.json")])
+    return invoke(lambda: [service().read(safe_path(p)) for p in service().job_paths(project)])
 
 
 @router.post("/{project}/requirements/jobs")
@@ -225,7 +226,7 @@ def export(project: str, run: str, kind: str):
         with bench.project_lock(project):
             state = bench.state(project, run)
             csv = format_artifact_csv(RunResult.model_validate(state["run"]), kind)
-            write_text(export_path(bench.path(project), run, f"{kind}.csv"), csv)
+            write_text(safe_path(bench.run_artifact(project, run, "exports") / f"{kind}.csv"), csv)
             return csv
 
     return invoke(save_export)

@@ -20,7 +20,8 @@ from .agents.prompts import DELIVERY_PROMPTS
 from .integrations.github import draft_pull_request, mock_pull_request
 from .memory import ShortTermMemory
 from .models import Text, ValidatedModel
-from .persistence import export_path, identifier, read_json, write_bytes, write_json, write_text
+from .persistence import read_json, write_bytes, write_json, write_text
+from .storage import safe_path
 from .test_runner import run_tests
 from .workbench import Workbench
 
@@ -108,7 +109,7 @@ def _upstream(bench, project, run):
 
 
 def _path(bench, project, run):
-    return bench.path(project) / "engineering" / f"{identifier(run)}.json"
+    return bench.run_artifact(project, run, "delivery.json")
 
 
 def get(bench, project, run):
@@ -423,8 +424,7 @@ def _with_code_export(bench, project, run, workflow):
     """Maintain readable copies without making export I/O part of workflow state."""
     try:
         files = _generated_files(workflow["stages"])
-        root = bench.path(project).resolve()
-        folder = root / "generated_code" / identifier(run)
+        folder = bench.run_artifact(project, run, "code").resolve()
         manifest = folder / ".generated-files.json"
         if folder.resolve() != folder or manifest.resolve() != manifest:
             raise ValueError("Unsafe generated code directory")
@@ -461,7 +461,7 @@ def code_zip(bench, project, run):
             for name, text in sorted(files.items()):
                 archive.writestr(name, text)
         content = buffer.getvalue()
-        write_bytes(export_path(bench.path(project), run, "generated-code.zip"), content)
+        write_bytes(safe_path(bench.run_artifact(project, run, "exports") / "generated-code.zip"), content)
         return content
 
 

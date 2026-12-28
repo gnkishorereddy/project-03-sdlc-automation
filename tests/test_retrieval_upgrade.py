@@ -374,6 +374,53 @@ def test_legacy_workspace_moves_without_overwriting_output(tmp_path):
     assert (tmp_path / "output" / "users.json").read_text(encoding="utf-8") == "{}"
 
 
+def test_organize_storage_preserves_legacy_project_and_run(tmp_path):
+    from sdlc import auth
+    from sdlc.ingestion.chunking import document_id
+    from sdlc.persistence import write_bytes, write_json
+    from sdlc.storage import document_folder, organize_storage
+    from sdlc.workbench import Workbench
+
+    project_id, run_id, job_id = "a" * 32, "b" * 32, "c" * 32
+    project = tmp_path / "projects" / project_id
+    source = "Invoice BRD.md"
+    state = {"created": 1_700_000_000, "revision": 2, "approvals": {"requirements:one": {"action": "approved"}},
+             "run": {"run_id": run_id, "query": "Complete selected documents", "scope": {"doc": source}}}
+    write_json(project / "project.json", {"id": project_id, "name": "Invoice Classroom"})
+    write_json(project / "artifacts" / f"{run_id}.json", state)
+    write_json(project / "engineering" / f"{run_id}.json", {"revision": 3})
+    write_json(project / "workspace" / "runs" / f"{run_id}.json", state["run"])
+    write_json(project / "jobs" / f"{job_id}.json", {
+        "id": job_id, "kind": "ingestion", "created": state["created"], "status": "completed", "document": source,
+    })
+    write_bytes(project / "generated_code" / run_id / "app.py", b"print('invoice')")
+    write_bytes(project / "exports" / run_id / "requirements.csv", b"id,text")
+    write_bytes(project / "documents" / document_id(source) / "v1.md", b"original bytes")
+    index = project / "workspace" / "index"
+    index.mkdir(parents=True)
+    np.savez(index / "index.npz", chunks=json.dumps([{"metadata": {"doc": source}}]))
+    with auth._user_database(tmp_path) as db:
+        db.execute(auth._insert_user, auth._account_values("Teacher", auth._record("original-password")))
+
+    assert organize_storage(tmp_path) == organize_storage(tmp_path) == 1
+    bench = Workbench(Settings(data_dir=tmp_path, llm_provider="mock"))
+    try:
+        assert bench.path(project_id).name == "invoice-classroom"
+        assert bench.state(project_id, run_id) == state
+        snapshot = bench.state_path(project_id, run_id)
+        assert "invoice-brd" in snapshot.parent.name and snapshot.name == "workflow.json"
+        assert bench.run_artifact(project_id, run_id, "delivery.json").is_file()
+        assert (bench.run_artifact(project_id, run_id, "code") / "app.py").read_bytes() == b"print('invoice')"
+        assert (bench.run_artifact(project_id, run_id, "exports") / "requirements.csv").is_file()
+        assert "invoice-brd" in bench.job_paths(project_id)[0].name
+        assert (bench.upload_directory(project_id) / document_folder(source) / "v1.md").read_bytes() == b"original bytes"
+        assert not (bench.path(project_id) / "workspace" / "runs").exists()
+        assert not (tmp_path / "users.sqlite3").exists()
+        assert (tmp_path / "data" / "users.sqlite3").is_file()
+    finally:
+        bench.executor.shutdown(wait=True)
+
+
 def test_failed_chroma_stage_keeps_previous_search_and_snapshot(coord, monkeypatch):
     store = coord.store
     snapshot = store.dir / "index.npz"

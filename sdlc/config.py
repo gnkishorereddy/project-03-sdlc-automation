@@ -27,6 +27,19 @@ def data_directory() -> Path:
     return Path(os.getenv("DATA_DIR", "./output"))
 
 
+def input_directory(output: Path) -> Path:
+    if not os.getenv("DATA_DIR") and output.resolve() == Path("output").resolve():
+        return output.parent / "data"
+    return output / "data"
+
+
+def standalone_directory(output: Path) -> Path:
+    if ((output / "index" / "index.npz").exists() or (output / "index" / "chunks.json").exists()
+            or any((output / "runs").glob("*.json")) or (output / "long_term_memory.json").exists()):
+        return output
+    return output / "standalone"
+
+
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 
 _integration_defaults = {

@@ -176,10 +176,10 @@ def test_project_knowledge_workflow(client):
     citation = client.get(f"{base}/sources/{chunk_id}").json()
     assert citation["metadata"]["version"] == 1
     assert "accept a password" in citation["text"]
-    originals = service().path(project) / "documents" / hit["doc_id"]
+    originals = service()._originals_directory(project, name)
     assert (originals / "v1.md").read_bytes() == old
     assert (originals / "v2.md").read_bytes() == replacement
-    assert not (service().path(other) / "documents").exists()
+    assert not service().upload_directory(other).exists()
 
     evaluation = client.post("/retrieval/evaluate", json={"mode": "all", "k": 2})
     assert evaluation.is_success
@@ -212,7 +212,7 @@ def test_project_exports_use_the_current_reviewed_snapshot(client):
     for kind in ("stories", "test_cases", "requirements", "findings", "traceability"):
         response = client.get(f"{path}/export/{kind}")
         assert response.is_success and response.headers["content-type"].startswith("text/plain")
-        saved = bench.path(project) / "exports" / run / f"{kind}.csv"
+        saved = bench.run_artifact(project, run, "exports") / f"{kind}.csv"
         assert saved.read_bytes() == response.content
         if kind == "stories":
             assert next(csv.DictReader(io.StringIO(response.text)))["title"] == "Human-reviewed title"
@@ -248,8 +248,7 @@ def test_async_document_ingestion_persists_real_stages_and_index_result(client):
     coordinator = service().coordinator(project)
     assert coordinator.store.indexing_status(name) == result["indexing"]
     assert name in coordinator.store.docs()
-    metadata = result["metadata"]
-    archive = service().path(project) / "documents" / metadata["doc_id"] / "v1.md"
+    archive = service()._originals_directory(project, name) / "v1.md"
     assert archive.read_bytes() == content
 
 
@@ -277,7 +276,7 @@ def test_failed_async_ingestion_keeps_previous_document_ready(client, monkeypatc
     assert job["events"][-1]["status"] == "failed"
     assert coordinator.store.docs()[name]["version"] == 1
     assert coordinator.store.indexing_status(name) == {"vector": "ready", "bm25": "ready"}
-    archives = (service().path(project) / "documents").rglob("*.md")
+    archives = service().upload_directory(project).rglob("*.md")
     assert [path.read_bytes() for path in archives] == [original]
 
 

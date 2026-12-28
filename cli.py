@@ -7,9 +7,10 @@ from pydantic import TypeAdapter
 
 from sdlc.agents.base import LLMResponseError
 from sdlc.agents.coordinator import Coordinator
-from sdlc.config import Settings
+from sdlc.config import Settings, standalone_directory
 from sdlc.models import Requirement, RequirementAnalysisReport
 from sdlc.persistence import migrate_legacy_output, write_text
+from sdlc.storage import organize_storage
 from sdlc.validation import ProcessingRequest, SearchRequest, metadata_filters, retrieval_options
 
 
@@ -64,6 +65,7 @@ def main():
     versions.add_argument("document")
     commands.add_parser("evaluate-agents", help="Evaluate the complete offline project workflow")
     commands.add_parser("migrate-output", help="Move the legacy data folder to output with the API stopped")
+    commands.add_parser("organize-storage", help="Organize existing projects, runs and inputs with the API stopped")
     reindex = commands.add_parser("reindex", help="Rebuild index and memory embeddings, retaining source versions")
     reindex.add_argument("--all-projects", action="store_true", help="Also rebuild every project workspace")
     evaluate = commands.add_parser("evaluate")
@@ -72,6 +74,9 @@ def main():
     evaluate.add_argument("--output")
     args = parser.parse_args()
     try:
+        if args.cmd == "organize-storage":
+            print(f"Organized {organize_storage(Settings().data_dir)} project(s).")
+            return
         if args.cmd == "migrate-output":
             moved = migrate_legacy_output(Path.cwd())
             print("Moved workspace to output." if moved else "No legacy workspace to move.")
@@ -98,8 +103,9 @@ def main():
             from sdlc.memory import LongTermMemory
             settings = Settings()
             embedder = get_embedder(settings)
-            store = VectorStore(settings.data_dir / "index", embedder, rebuild=True)
-            memory = LongTermMemory(settings.data_dir / "long_term_memory.json", embedder, settings, rebuild=True)
+            standalone = standalone_directory(settings.data_dir)
+            store = VectorStore(standalone / "index", embedder, rebuild=True)
+            memory = LongTermMemory(standalone / "long_term_memory.json", embedder, settings, rebuild=True)
             report = {"chunks": len(store.chunks), "memory_notes": len(memory.notes), "embedding": embedder.signature}
             if args.all_projects:
                 projects = {}
@@ -117,7 +123,8 @@ def main():
                 report["projects"] = projects
             print(json.dumps(report))
             return
-        coordinator = Coordinator()
+        settings = Settings()
+        coordinator = Coordinator(settings, workspace=standalone_directory(settings.data_dir))
         if args.cmd == "ingest":
             for file in args.files:
                 count = coordinator.ingest_file(file, args.type, ocr=args.ocr)
