@@ -1,8 +1,31 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import "./auth.css";
 
 type User = { username: string; expires_at: number };
 const key = "sdlc-token";
+
+function PasswordField({ label, ...input }: React.ComponentProps<"input"> & { label: string }) {
+  const id = useId();
+  const [visible, setVisible] = useState(false);
+  const toggleLabel = `${visible ? "Hide" : "Show"} ${label.toLowerCase()}`;
+  return (
+    <div className="password-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="password-control">
+        <input {...input} id={id} type={visible ? "text" : "password"} />
+        <button className="password-toggle" type="button" aria-label={toggleLabel}
+          aria-controls={id} title={toggleLabel} onClick={() => setVisible((shown) => !shown)}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
+            <circle cx="12" cy="12" r="2.5" />
+            {visible && <path d="m3 3 18 18" />}
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export async function authorizedFetch(path: string, options: RequestInit = {}) {
   const token = sessionStorage.getItem(key);
@@ -120,14 +143,10 @@ export function ProtectedRoute({ children }: {
           <input name="username" autoComplete="username" required autoFocus
             minLength={signup ? 3 : undefined} maxLength={signup ? 32 : undefined} />
         </label>
-        <label>Password
-          <input name="password" type="password" autoComplete={signup ? "new-password" : "current-password"}
-            minLength={signup ? 8 : undefined} maxLength={signup ? 128 : undefined}
-            placeholder={signup ? "At least 8 characters" : undefined} required />
-        </label>
-        {signup && <label>Confirm password
-          <input name="confirm" type="password" autoComplete="new-password" required />
-        </label>}
+        <PasswordField label="Password" name="password" autoComplete={signup ? "new-password" : "current-password"}
+          minLength={signup ? 8 : undefined} maxLength={signup ? 128 : undefined}
+          placeholder={signup ? "At least 8 characters" : undefined} required />
+        {signup && <PasswordField label="Confirm password" name="confirm" autoComplete="new-password" required />}
         {message && <div role="alert">{message}</div>}
         <button type="submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
         <div className="auth-switch">

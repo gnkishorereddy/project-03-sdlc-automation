@@ -41,6 +41,35 @@
   font-weight: 700;
 }
 .login-card button:hover:not(:disabled) { background: #a2cdff; }
+.password-field { display: grid; gap: 7px; margin: 18px 0; }
+.login-card .password-field label { margin: 0; }
+.password-control { position: relative; }
+.login-card .password-control input { padding-inline-end: 48px; }
+.password-control input::-ms-reveal { display: none; }
+.login-card .password-toggle {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #afbed2;
+}
+.login-card .password-toggle:hover:not(:disabled) {
+  background: #24364c;
+  color: #e6f0ff;
+}
+.login-card .password-toggle:focus-visible {
+  outline: 2px solid #83bbff;
+  outline-offset: -2px;
+}
 .auth-switch { text-align: center; margin-top: 20px; color: #afbed2; }
 .auth-switch button[type="button"] {
   width: auto;

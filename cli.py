@@ -9,7 +9,7 @@ from sdlc.agents.base import LLMResponseError
 from sdlc.agents.coordinator import Coordinator
 from sdlc.config import Settings, standalone_directory
 from sdlc.models import Requirement, RequirementAnalysisReport
-from sdlc.persistence import migrate_legacy_output, write_text
+from sdlc.persistence import migrate_legacy_output, read_json, write_text
 from sdlc.storage import organize_storage
 from sdlc.validation import ProcessingRequest, SearchRequest, metadata_filters, retrieval_options
 
@@ -118,8 +118,8 @@ def main():
                         raise ValueError(f"Project workspace escaped its storage directory: {config.parent.name}")
                     project_store = VectorStore(workspace / "index", embedder, rebuild=True)
                     project_memory = LongTermMemory(workspace / "long_term_memory.json", embedder, settings, rebuild=True)
-                    projects[config.parent.name] = {"chunks": len(project_store.chunks),
-                                                   "memory_notes": len(project_memory.notes)}
+                    projects[read_json(config)["id"]] = {"chunks": len(project_store.chunks),
+                                                         "memory_notes": len(project_memory.notes)}
                 report["projects"] = projects
             print(json.dumps(report))
             return
