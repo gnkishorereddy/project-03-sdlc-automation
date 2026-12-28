@@ -176,6 +176,10 @@ def test_project_knowledge_workflow(client):
     citation = client.get(f"{base}/sources/{chunk_id}").json()
     assert citation["metadata"]["version"] == 1
     assert "accept a password" in citation["text"]
+    originals = service().path(project) / "documents" / hit["doc_id"]
+    assert (originals / "v1.md").read_bytes() == old
+    assert (originals / "v2.md").read_bytes() == replacement
+    assert not (service().path(other) / "documents").exists()
 
     evaluation = client.post("/retrieval/evaluate", json={"mode": "all", "k": 2})
     assert evaluation.is_success
@@ -188,6 +192,8 @@ def test_project_knowledge_workflow(client):
     assert client.post(f"{base}/feedback", json={"text": feedback}).json() == {"stored": True}
     assert any(note["text"] == feedback for note in service().coordinator(project).long.notes)
     assert not service().coordinator(other).long.notes
+    assert client.delete(f"{base}/documents/Intake%20notes.md").is_success
+    assert not originals.exists()
 
 
 def test_project_exports_use_the_current_reviewed_snapshot(client):
@@ -217,9 +223,10 @@ def test_project_exports_use_the_current_reviewed_snapshot(client):
 def test_async_document_ingestion_persists_real_stages_and_index_result(client):
     project = client.post("/projects", json={"name": "Ingestion progress"}).json()["id"]
     name = "progress.md"
+    content = b"# Login\n\nFR-1: The system must validate a password reset request."
     response = client.post(
         f"/projects/{project}/documents/jobs",
-        files={"file": (name, b"# Login\n\nFR-1: The system must validate a password reset request.")},
+        files={"file": (name, content)},
         data={"doc_type": "PRD"},
     )
     assert response.status_code == 202, response.text
@@ -241,6 +248,9 @@ def test_async_document_ingestion_persists_real_stages_and_index_result(client):
     coordinator = service().coordinator(project)
     assert coordinator.store.indexing_status(name) == result["indexing"]
     assert name in coordinator.store.docs()
+    metadata = result["metadata"]
+    archive = service().path(project) / "documents" / metadata["doc_id"] / "v1.md"
+    assert archive.read_bytes() == content
 
 
 def test_failed_async_ingestion_keeps_previous_document_ready(client, monkeypatch):
@@ -267,6 +277,8 @@ def test_failed_async_ingestion_keeps_previous_document_ready(client, monkeypatc
     assert job["events"][-1]["status"] == "failed"
     assert coordinator.store.docs()[name]["version"] == 1
     assert coordinator.store.indexing_status(name) == {"vector": "ready", "bm25": "ready"}
+    archives = (service().path(project) / "documents").rglob("*.md")
+    assert [path.read_bytes() for path in archives] == [original]
 
 
 @pytest.mark.parametrize("override", [None, "true", "false"])

@@ -889,6 +889,7 @@ workspace/exports/MOCK-*.json  simulated external records
 workspace/runs/*.json          generation snapshots
 artifacts/<run-id>.json        current reviewed snapshot, previous versions, approvals and publish ledger
 generated_code/<run-id>/      generated source and test files
+documents/<doc-id>/vN.ext    original uploaded bytes for each document version
 exports/<run-id>/             CSV and ZIP copies created when downloaded
 jobs/<job-id>.json             durable job status/progress/result/error
 ```

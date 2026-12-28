@@ -144,11 +144,12 @@ def upload(project: str, file: UploadFile = File(...), doc_type: str = Form("BRD
     def ingest():
         if doc_type not in {"BRD", "PRD", "Test", "Other"}:
             raise ValueError("Invalid document type")
-        with service().project_lock(project):
+        bench = service()
+        with bench.project_lock(project):
             path = _save_upload(file)
             try:
-                count = service().coordinator(project).ingest_file(path, doc_type, file.filename, ocr=ocr)
-                return {"chunks": count, "documents": service().coordinator(project).store.docs()}
+                count = bench.ingest_document(project, path, doc_type, file.filename, ocr=ocr)
+                return {"chunks": count, "documents": bench.coordinator(project).store.docs()}
             finally:
                 path.unlink(missing_ok=True)
     return invoke(ingest)
@@ -172,10 +173,7 @@ def upload_job(project: str, file: UploadFile = File(...), doc_type: str = Form(
 
 @router.delete("/{project}/documents/{name}")
 def delete_document(project: str, name: str):
-    def delete():
-        with service().project_lock(project):
-            return {"removed_chunks": service().coordinator(project).store.delete_doc(name)}
-    return invoke(delete)
+    return invoke(lambda: {"removed_chunks": service().delete_document(project, name)})
 
 
 @router.post("/{project}/jobs")

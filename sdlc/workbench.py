@@ -6,12 +6,13 @@ are never automatically retried. Approval is a workflow decision, not an authent
 import hashlib
 import json
 import logging
+import shutil
 import time
 import uuid
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import RLock, BoundedSemaphore
 
 from .agents.coordinator import Coordinator
@@ -20,10 +21,11 @@ from .agents.user_story import UserStoryAgent
 from .agents.test_case import TestCaseAgent
 from .agents.requirements import requirement_context
 from .coverage import compute_coverage, compute_requirement_coverage
+from .ingestion.chunking import document_id
 from .integrations.factory import get_connector
 from .memory import ShortTermMemory
 from .models import RequirementReport, RunResult, acceptance_criterion_ids
-from .persistence import identifier, write_json, read_json
+from .persistence import identifier, write_bytes, write_json, read_json
 from .telemetry import current
 from .validation import GenerateRequest, RequirementRequest, metadata_filters, retrieval_options
 
@@ -99,7 +101,6 @@ class Workbench:
                 raise ValueError("Wait for active jobs before deleting a project")
             if folder.resolve().parent != self.root.resolve() or folder.is_symlink():
                 raise ValueError("Unsafe project deletion path")
-            import shutil
             coordinator = self.coordinators.pop(project, None)
             if coordinator is not None:
                 coordinator.store.close()
@@ -294,6 +295,40 @@ class Workbench:
             lambda state, elapsed: {"run_id": state["run"]["run_id"]},
         )
 
+    def _originals_directory(self, project, name):
+        folder = self.path(project).resolve() / "documents" / document_id(name)
+        if folder.resolve() != folder:
+            raise ValueError("Unsafe original document directory")
+        return folder
+
+    def ingest_document(self, project, path, doc_type, name, ocr=None, progress=None):
+        if (not name or PureWindowsPath(name).name != name or PureWindowsPath(name).is_reserved()
+                or name.endswith((".", " ")) or any(char in name for char in '<>:"/\\|?*')):
+            raise ValueError("Use a plain filename")
+        with self.project_lock(project):
+            coordinator = self.coordinator(project)
+            previous = coordinator.store.docs().get(name, {})
+            version = previous.get("version", 0) + 1
+            original = self._originals_directory(project, name) / f"v{version}{Path(name).suffix}"
+            if original.resolve() != original:
+                raise ValueError("Unsafe original document path")
+            write_bytes(original, Path(path).read_bytes())
+            try:
+                return coordinator.ingest_file(original, doc_type, name, ocr, progress=progress)
+            except BaseException:
+                indexed = coordinator.store.docs().get(name, {})
+                if indexed.get("version") != version:
+                    original.unlink(missing_ok=True)
+                raise
+
+    def delete_document(self, project, name):
+        with self.project_lock(project):
+            folder = self._originals_directory(project, name)
+            removed = self.coordinator(project).store.delete_doc(name)
+            if folder.exists():
+                shutil.rmtree(folder)
+            return removed
+
     def ingest_job(self, project, path, doc_type, name, ocr=None):
         self.path(project)
         path = Path(path)
@@ -301,8 +336,8 @@ class Workbench:
         def ingest(progress):
             with self.project_lock(project):
                 coordinator = self.coordinator(project)
-                chunks = coordinator.ingest_file(
-                    path, doc_type, name, ocr,
+                chunks = self.ingest_document(
+                    project, path, doc_type, name, ocr,
                     progress=lambda stage: progress(stage, self._ingestion_progress(stage)),
                 )
                 details = coordinator.store.docs().get(name)
