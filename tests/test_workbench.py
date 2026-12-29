@@ -626,6 +626,11 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
     def development_statuses(workflow=None):
         return {story["id"]: story["development_status"] for story in (workflow or current())["approved_stories"]}
 
+    def project_code():
+        response = client.get(path + "/code")
+        assert response.is_success and response.headers["Cache-Control"] == "no-store"
+        return {bundle["id"]: bundle for bundle in response.json()}
+
     design = action("design", "generate")
     assert design.is_success, design.text
     assert not design.json()["approved_stories"]
@@ -637,6 +642,7 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
     assert response.status_code == 409 and "approved story" in response.text
     pending = action("development", "generate", first)
     assert pending.status_code == 409 and "design stage" in pending.text
+    assert not project_code()
 
     assert action("design", "approve").is_success
     assignment = client.put(path + "/assignment", params={"story_id": first["id"]},
@@ -646,6 +652,8 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
     assert development_statuses() == {first["id"]: "draft"}
     saved = current(first)
     code = saved["stages"]["development"]["artifact"]["files"]["app.py"]
+    assert project_code() == {first["id"]: {"id": first["id"], "title": first["title"],
+                                          "development_status": "draft", "files": {"app.py": code}}}
     assert all(item_id in code for item_id in linked)
     assert all(item["id"] not in code for item in state["run"]["requirements"] if item["id"] not in linked)
     assert "development" not in current()["stages"]
@@ -667,6 +675,15 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
         assert response.is_success, response.text
     tests = current(first)["stages"]["tests"]["traceability"]
     assert {row["criterion_id"] for row in tests} == set(first["criterion_ids"])
+    bundles = project_code()
+    assert set(bundles) == {first["id"], second["id"]}
+    assert bundles[first["id"]]["development_status"] == "approved"
+    assert set(bundles[first["id"]]["files"]) == {"app.py", "test_app.py"}
+    assert set(bundles[second["id"]]["files"]) == {"app.py"}
+    assert bundles[first["id"]]["files"]["app.py"] != bundles[second["id"]]["files"]["app.py"]
+    other_project = client.post("/projects", json={"name": "Other story project"}).json()["id"]
+    assert client.get(f"/projects/{other_project}/runs/{run}/delivery/code").status_code == 404
+    assert client.get(path + "/code", headers={"Authorization": ""}).status_code == 401
     monkeypatch.setattr(engineering, "run_tests", lambda files: {
         "passed": True, "status": "passed", "output": "\n".join(
             f"{row['test']} (test_app.SimulationTests.{row['test']}) ... ok" for row in tests),
@@ -685,6 +702,7 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
     regenerated = action("design", "generate")
     assert regenerated.is_success
     assert development_statuses(regenerated.json()) == {first["id"]: "not_started", second["id"]: "not_started"}
+    assert not project_code()
     assert development_statuses() == development_statuses(regenerated.json())
     assert "development" not in current(first)["stages"]
     assert current(first)["assignee"] == "Asha"

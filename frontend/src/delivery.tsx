@@ -268,6 +268,31 @@ function usePanel<T>(api: Api, path: string | null, refreshKey?: number) {
   return { data, busy, error, submit };
 }
 
+function ProjectCode({ api, path, refreshKey }: { api: Api; path: string; refreshKey: number }) {
+  const [open, setOpen] = useState(false);
+  const { data, busy, error } = usePanel<{
+    id: string; title: string; development_status: DevelopmentStatus; files: Record<string, string>;
+  }[]>(api, open ? path : null, refreshKey);
+  return <article>
+    <details onToggle={(event) => {
+      if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+    }}>
+      <summary><strong>Project code</strong></summary>
+      {busy && <p role="status">Loading story code…</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {data?.length === 0 && <p>Generate development code for a story to see its files here.</p>}
+      {data?.map((item) => <details className="project-code-story" key={item.id}>
+        <summary>{item.title} · {developmentLabels[item.development_status]}</summary>
+        {Object.entries(item.files).sort(([left], [right]) => left.localeCompare(right)).map(([filename, code]) =>
+          <details key={filename}>
+            <summary>{filename}</summary>
+            <pre><code>{code}</code></pre>
+          </details>)}
+      </details>)}
+    </details>
+  </article>;
+}
+
 export function Delivery({ api, path, runId }: { api: Api; path: string; runId: string }) {
   const project = usePanel<Workflow>(api, path);
   const [storyId, setStoryId] = useState("");
@@ -288,6 +313,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
   const [editError, setEditError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
+  const [projectCodeRevision, setProjectCodeRevision] = useState(0);
   const readyToPublish = story && !story.blockers.length
     && deliveryStages.every(([stage]) => story.stages[stage]?.status === "approved");
   async function update(stage: Stage, action: string, artifact?: unknown) {
@@ -296,6 +322,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     const destination = stage === "design" ? path : path + storyQuery;
     if (data && await panel.submit(destination, "POST", { stage, action, revision: data.revision, artifact })) {
       setEditing(null);
+      setProjectCodeRevision((value) => value + 1);
       if (stage === "development") await project.submit(path, "GET");
     }
   }
@@ -432,7 +459,13 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
           {!!entry.result.unreported_tests?.length && <p>Missing passing test results for {entry.result.unreported_tests.join(", ")}</p>}
         </details>}
       </article>;
-      return stage === "design" ? <React.Fragment key={stage}>{card}{supported && storyPicker}</React.Fragment> : card;
+      return stage === "design" ? <React.Fragment key={stage}>
+        {card}
+        {supported && <>
+          <ProjectCode api={api} path={path + "/code"} refreshKey={projectCodeRevision} />
+          {storyPicker}
+        </>}
+      </React.Fragment> : card;
     })}
     {selected && <article>
       <h3>GitHub pull request</h3>

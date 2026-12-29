@@ -113,6 +113,8 @@ Upgrading from the older in-memory key requires one fresh sign-in.
    optional flat modules named in the approved plan. Edit, reject or regenerate files before approving.
    Preview source and new-file diffs in Delivery. Story stages are saved separately under `delivery.stories/`.
    The workbench writes readable Python copies under the run's `code/stories/<story-id>/` directory.
+   Expand **Project code** in Delivery to browse source and test files for all current story bundles.
+   Files with the same name stay under their respective stories and can be integrated through GitHub review.
    Use **Download story code (ZIP)** to get the selected story's source and generated tests.
    To work on your own copy, extract the ZIP into a separate folder.
 4. Generate and approve **Code review**. With a live provider the review checks the generated

@@ -142,7 +142,7 @@ def get(bench, project, run, story_id=None):
         return _with_code_export(bench, project, run, workflow, story_id)
 
 
-def _load(bench, project, run, story_id=None):
+def _load(bench, project, run, story_id=None, *, include_story_summaries=True):
     facts, upstream, blockers, design_scope = _upstream(bench, project, run)
     basis = _fingerprint([facts["requirements"], facts["scope"]])
     path = _path(bench, project, run)
@@ -176,7 +176,8 @@ def _load(bench, project, run, story_id=None):
     workflow = {**workflow, "blockers": blockers, "design_scope": design_scope}
     if story_id is not None:
         return _load_story(bench, project, run, story_id, workflow, facts)
-    workflow["approved_stories"] = _approved_stories(bench, project, run, workflow, facts["stories"])
+    if include_story_summaries:
+        workflow["approved_stories"] = _approved_stories(bench, project, run, workflow, facts["stories"])
     return workflow, facts
 
 
@@ -194,20 +195,28 @@ def _story_basis(workflow, story):
                          "design" in workflow["stages"], story, approval])
 
 
+def _current_story_delivery(folder, workflow, story):
+    path = safe_path(folder / (identifier(story["id"]) + ".json"))
+    if path.is_file():
+        saved = read_json(path)
+        if saved["basis"] == _story_basis(workflow, story):
+            return saved
+    return None
+
+
 def _approved_stories(bench, project, run, workflow, stories):
     approved = workflow["upstream"]["approvals"]["stories"]
+    folder = story_delivery_path(bench, project, run)
     summaries = []
     for story in stories:
         if story["id"] not in approved:
             continue
         status = "not_started"
-        path = _workflow_path(bench, project, run, story["id"])
-        if path.is_file():
-            saved = read_json(path)
-            if saved["basis"] == _story_basis(workflow, story):
-                status = saved["stages"].get("development", {}).get("status", status)
-                if status != "not_started" and _story_blockers(workflow, story):
-                    status = "blocked"
+        saved = _current_story_delivery(folder, workflow, story)
+        if saved:
+            status = saved["stages"].get("development", {}).get("status", status)
+            if status != "not_started" and _story_blockers(workflow, story):
+                status = "blocked"
         summaries.append({"id": story["id"], "title": story["title"], "acceptance_criteria": story["acceptance_criteria"],
                           "development_status": status})
     return summaries
@@ -646,6 +655,26 @@ def code_zip(bench, project, run, story_id=None):
         content = buffer.getvalue()
         write_bytes(safe_path(_artifact_folder(bench, project, run, "exports", story_id) / "generated-code.zip"), content)
         return content
+
+
+def project_code(bench, project, run):
+    """Read current bundles by story without merging or rewriting their files."""
+    with bench.project_lock(project):
+        workflow, facts = _load(bench, project, run, include_story_summaries=False)
+        if workflow["blockers"] or workflow["stages"].get("design", {}).get("status") != "approved":
+            return []
+        approved = workflow["upstream"]["approvals"]["stories"]
+        folder = story_delivery_path(bench, project, run)
+        bundles = []
+        for story in facts["stories"]:
+            if story["id"] not in approved or _story_blockers(workflow, story):
+                continue
+            saved = _current_story_delivery(folder, workflow, story)
+            files = _generated_files(saved["stages"]) if saved else {}
+            if files:
+                bundles.append({"id": story["id"], "title": story["title"], "files": files,
+                                "development_status": saved["stages"]["development"]["status"]})
+        return bundles
 
 
 def _publish_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):

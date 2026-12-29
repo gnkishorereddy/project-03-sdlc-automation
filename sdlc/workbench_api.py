@@ -393,6 +393,12 @@ def download_delivery_code(project: str, run: str, story_id: str | None = None):
     })
 
 
+@router.get("/{project}/runs/{run}/delivery/code")
+def get_project_code(project: str, run: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return invoke(lambda: engineering.project_code(service(), project, run))
+
+
 @router.post("/{project}/runs/{run}/delivery")
 def update_delivery(project: str, run: str, req: StageRequest, story_id: str | None = None, user=Depends(require_user)):
     return invoke(lambda: engineering.operate(service(), project, run, req, user["sub"], story_id))
