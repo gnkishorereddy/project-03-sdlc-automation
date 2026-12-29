@@ -472,7 +472,7 @@ Complex PDF layouts remain heuristic; scanned pages require explicitly enabled o
 `max_stories` remains a total run limit (1-20). It does not truncate extracted requirements.
 When the first pass leaves room under that limit, the story agent attempts up to two additional
 batches containing only requirements without a validated story. Remaining gaps stay in the
-saved result and appear in the React **Requirements** and **Traceability** pages.
+saved result and appear on the React **Requirements** page.
 Standalone extraction reports can be downloaded, and generation saves the full requirement and
 analysis snapshot inside `output/standalone/runs/<run_id>.json` for the standalone CLI and API.
 
@@ -837,7 +837,7 @@ is intentionally disabled with 409: every publish operation must use the project
   or **All project documents**, then select **Extract requirements**. Enter an optional query
   to extract from matching passages in the selection. Leave it blank to process complete documents.
   Review the saved requirements, citations and findings. Approve the requirements you want
-  to work on, select one or several related requirements, and use **Draft one story** or
+  to work on, select one or several related requirements, and use **Add story** or
   **Add task**. Each item links every selected requirement. The configured LLM drafts a
   shared task title and implementation details for all selected requirements. Mock mode
   composes this draft offline. Edit either field before saving. Open **Stories & Tasks** to review
@@ -849,7 +849,7 @@ is intentionally disabled with 409: every publish operation must use the project
   Existing workflow artifacts also have source inspection under **Traceability and supporting evidence**.
 
 If AI quality review cannot complete, the workbench saves the generated snapshot and marks
-unchecked criteria as **Needs manual review**. Use **Traceability → Retry AI review** to retry
+unchecked criteria as **Needs manual review**. Open **AI quality review** in **Approvals** to retry
 the review without regenerating requirements, stories or test cases. Human approval is still required.
 
 ### Classroom workflow
@@ -864,7 +864,8 @@ the review without regenerating requirements, stories or test cases. Human appro
 3. Review original requirements, stories, acceptance criteria and test cases. Approving a story also
    reviews its displayed acceptance criteria. Edit scalar fields/criteria/steps using the editor;
    server-side Pydantic and reference validation still apply.
-4. Review the requirement traceability matrix, mapped gaps and semantic review. In mock mode,
+4. Review coverage gaps in **Requirements** and AI quality review in **Approvals**. The traceability
+   matrix is available as a CSV in **Exports**. In mock mode,
    semantic judgments are explicitly **unverified**. With a real configured LLM, the quality agent
    checks requirement support and test entailment per criterion. These are model-assisted judgments,
    not mathematical proofs or executed software tests.

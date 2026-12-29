@@ -41,7 +41,7 @@ type State = {
     requirements: Artifact[];
     stories: Artifact[];
     test_cases: Artifact[];
-    requirement_coverage: { traceability: unknown[]; requirements_without_stories?: string[] };
+    requirement_coverage: { requirements_without_stories?: string[] };
     coverage: { percent: number };
     [key: string]: unknown;
   };
@@ -61,7 +61,6 @@ const tabs = [
   "Requirements",
   "Stories",
   "Tests",
-  "Traceability",
   "Approvals",
   "Delivery",
   "Integrations",
@@ -72,7 +71,7 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number];
 const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
-  { tabs: ["Documents", "Requirements", "Stories", "Tests", "Traceability", "Approvals"] },
+  { tabs: ["Documents", "Requirements", "Stories", "Tests", "Approvals"] },
   { heading: "Delivery", tabs: ["Delivery", "Integrations", "Incidents"] },
   { heading: "Project Management", tabs: ["History", "Exports", "Settings"] },
 ];
@@ -81,7 +80,6 @@ const tabLabels: Record<Tab, string> = {
   Requirements: "Requirements",
   Stories: "Stories & Tasks",
   Tests: "Test Cases",
-  Traceability: "Traceability",
   Approvals: "Approvals",
   Integrations: "Integrations",
   History: "History",
@@ -95,7 +93,6 @@ const tabIcons: Record<Tab, string> = {
   Requirements: "M4 6h3 M10 6h10 M4 12h3 M10 12h10 M4 18h3 M10 18h10",
   Stories: "M12 6a6 6 0 0 0-5-2H3v14h4a6 6 0 0 1 5 2 6 6 0 0 1 5-2h4V4h-4a6 6 0 0 0-5 2z M12 6v14",
   Tests: "M9 3h6 M10 3v6l-6 9a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3 M7 14h10",
-  Traceability: "M5 3h4v4H5z M15 10h4v4h-4z M15 17h4v4h-4z M7 7v12h8 M7 12h8",
   Approvals: "M3 12l5 5L21 4 M21 12v7a2 2 0 0 1-2 2H5",
   Integrations: "M9 3v5 M15 3v5 M7 8h10v3a5 5 0 0 1-10 0z M12 16v5",
   History: "M3 12a9 9 0 1 1 3 7 M3 6v6h6 M12 7v5l3 2",
@@ -802,13 +799,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
           </section>
         ) : (
           <>
-            {needsManualReview && tab !== "Traceability" && (
+            {needsManualReview && tab !== "Approvals" && (
               <section className="review-notice" role="status">
                 <strong>Needs manual review</strong>
                 <p>{typeof state?.semantic_review.warning === "string"
                   ? state.semantic_review.warning
                   : "The generated snapshot is available. Some criteria still need semantic review."}</p>
-                <button type="button" onClick={() => { setEditing(null); setTab("Traceability"); }}>
+                <button type="button" onClick={() => { setEditing(null); setTab("Approvals"); }}>
                   Open quality review
                 </button>
               </section>
@@ -940,10 +937,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 )}
               </section>
             )}
-            {(tab === "Requirements" || tab === "Traceability") && uncoveredRequirements.length > 0 && (
+            {tab === "Requirements" && uncoveredRequirements.length > 0 && (
               <section className="review-notice">
                 <h2>{uncoveredRequirements.length} requirements without a story</h2>
-                <details open={tab === "Traceability"}>
+                <details>
                   <summary>View uncovered requirements</summary>
                   <ul>{uncoveredRequirements.map((requirement) => (
                     <li key={requirement.id}><strong>Requirement {requirementNumbers.get(requirement.id)}</strong> {String(requirement.text)}</li>
@@ -951,7 +948,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </details>
               </section>
             )}
-            {!state && tab !== "Requirements" && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "Exports"].includes(tab)) && (
+            {!state && tab !== "Requirements" && (artifactTab[tab] || ["Approvals", "Integrations", "Exports"].includes(tab)) && (
               <section>
                 Generate a workflow to review requirements, stories and tests.
               </section>
@@ -969,7 +966,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       }, () => {
                         setPickedRequirements([]);
                         setTab("Stories");
-                      })}>Draft one story</button>
+                      })}>Add story</button>
                     <button type="button" disabled={addingTask ? busy : !canCreateWork}
                       onClick={() => addingTask ? setTaskDraft(null) : draftTask(state.revision)}>
                       {draftingTask ? "Drafting task…" : addingTask ? "Cancel task" : "Add task"}
@@ -999,7 +996,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             )}
             {state && artifactTab[tab] && (
               <>
-                {kind === "requirements" ? <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2> : <div className="stats">
+                {kind === "requirements" && <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2>}
+                {kind === "test_cases" && <div className="stats">
                   <span>Snapshot revision {state.revision}</span>
                   {!state.requirements_only && <span>
                     Mapped criterion coverage {state.run.coverage.percent}%
@@ -1142,16 +1140,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 ))}
               </section>
             )}
-            {state && tab === "Traceability" && (
-              <>
-                <section>
-                  <h2>Requirement coverage and gaps</h2>
-                  <pre>
-                    {JSON.stringify(state.run.requirement_coverage, null, 2)}
-                  </pre>
-                </section>
-                <section>
-                  <h2>Semantic quality review</h2>
+            {state && tab === "Approvals" && (
+              <section>
+                <details open={needsManualReview || undefined}>
+                  <summary>AI quality review</summary>
                   <p>
                     Mock mode marks semantic entailment as unverified. Real
                     model judgments still require human review.
@@ -1168,12 +1160,14 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                     {needsManualReview ? "Retry AI review" : "Review current snapshot"}
                   </button>
                   <pre>{JSON.stringify(state.semantic_review, null, 2)}</pre>
-                </section>
-                <section>
-                  <h2>Source change impact</h2>
-                  <pre>{JSON.stringify(impact, null, 2)}</pre>
-                </section>
-              </>
+                </details>
+                {(extractionStale || staleRequirementIds.size > 0) && (
+                  <details>
+                    <summary>Source change impact</summary>
+                    <pre>{JSON.stringify(impact, null, 2)}</pre>
+                  </details>
+                )}
+              </section>
             )}
             {state && tab === "Approvals" && (
               <section>
