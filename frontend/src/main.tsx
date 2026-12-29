@@ -70,6 +70,13 @@ const tabs = [
   "Settings",
 ] as const;
 type Tab = typeof tabs[number];
+const workflowJobViews: Partial<Record<string, { tab: Tab; label: string }>> = {
+  extraction: { tab: "Requirements", label: "Requirement extraction" },
+  analysis: { tab: "Requirements", label: "Requirement analysis" },
+  story: { tab: "Stories", label: "Story drafting" },
+  story_tests: { tab: "Tests", label: "Test case generation" },
+};
+const fullWorkflowJobView = { tab: "History", label: "Workflow generation" } as const;
 const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
   { tabs: ["Documents", "Requirements", "Stories", "Tests", "Approvals"] },
   { heading: "Delivery", tabs: ["Delivery", "Integrations", "Incidents"] },
@@ -292,7 +299,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
   const [taskDraft, setTaskDraft] = useState<{ title: string; description: string; revision: number } | null>(null);
-  const [draftingTask, setDraftingTask] = useState(false);
+  const [taskActivity, setTaskActivity] = useState<{ runBase: string; label: string } | null>(null);
   const addingTask = taskDraft !== null;
   const context = useRef({ project: "", run: "" });
   const snapshotRequest = useRef(0);
@@ -468,7 +475,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   }
   function draftTask(revision: number) {
     const current = context.current;
-    setDraftingTask(true);
+    setTaskActivity({ runBase, label: "Drafting task" });
+    setTab("Stories");
     void action(async () => {
       const draft = await api<{ title: string; description: string }>(runBase + "/tasks/draft", "POST", {
         revision, requirement_ids: selectedRequirements,
@@ -476,7 +484,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       if (context.current !== current) return;
       setPickedRequirements(selectedRequirements);
       setTaskDraft({ ...draft, revision });
-    }, false).finally(() => setDraftingTask(false));
+    }, false).finally(() => setTaskActivity(null));
   }
   async function deleteProject() {
     if (!selectedProject || busy) return;
@@ -810,26 +818,23 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </button>
               </section>
             )}
-            {jobs
-              .filter((j) =>
-                j.kind !== "ingestion" && ["queued", "running", "failed", "interrupted"].includes(
-                  j.status,
-                ),
-              )
-              .map((j) => (
-                <section key={j.id} aria-live="polite">
-                  <strong>
-                    {(j.kind === "extraction" && "Requirement extraction") ||
-                      (j.kind === "analysis" && "Requirement analysis") ||
-                      (j.kind === "story" && "Story drafting") ||
-                      (j.kind === "story_tests" && "Test drafting") ||
-                      "Workflow generation"} · {j.status}
-                  </strong>
-                  <p>{j.failed_stage ?? j.stage}</p>
-                  <progress value={j.progress} max="100" />
-                  {j.error && <p>{j.error}</p>}
-                </section>
-              ))}
+            {jobs.map((job) => {
+              if (job.kind === "ingestion" || !(isActive(job) || ["failed", "interrupted"].includes(job.status))) return null;
+              const view = workflowJobViews[job.kind ?? ""] ?? fullWorkflowJobView;
+              if (view.tab !== tab) return null;
+              return <section key={job.id} aria-live="polite">
+                <strong>{view.label} · {job.status}</strong>
+                <p>{job.failed_stage ?? job.stage}</p>
+                <progress aria-label={view.label} value={job.progress} max="100" />
+                {job.error && <p>{job.error}</p>}
+              </section>;
+            })}
+            {tab === "Stories" && taskActivity?.runBase === runBase && (
+              <section role="status">
+                <strong>{taskActivity.label}…</strong>
+                <progress aria-label={taskActivity.label} />
+              </section>
+            )}
             {tab === "Documents" && (<>
               <section>
                 <h2>Project knowledge base</h2>
@@ -954,7 +959,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               </section>
             )}
             {state && tab === "Requirements" && requirements.length > 0 && (
-              <section className="requirement-selection" data-task-open={addingTask}>
+              <section className="requirement-selection">
                 <div className="row">
                   <strong>{selectedRequirements.length
                     ? `${selectedRequirements.length} selected`
@@ -968,30 +973,41 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         setTab("Stories");
                       })}>Add story</button>
                     <button type="button" disabled={addingTask ? busy : !canCreateWork}
-                      onClick={() => addingTask ? setTaskDraft(null) : draftTask(state.revision)}>
-                      {draftingTask ? "Drafting task…" : addingTask ? "Cancel task" : "Add task"}
+                      onClick={() => addingTask ? setTab("Stories") : draftTask(state.revision)}>
+                      {addingTask ? "Open task draft" : "Add task"}
                     </button>
                   </div>
                 </div>
+              </section>
+            )}
+            {state && tab === "Stories" && taskDraft && (
+              <section>
+                <h2>Task draft</h2>
                 {taskSelectionChanged && <p role="status">Requirements or approvals changed. Cancel this draft and create a new one.</p>}
-                {taskDraft && <form onSubmit={(event) => {
+                <form onSubmit={(event) => {
                   event.preventDefault();
                   if (!canCreateWork || taskSelectionChanged) return;
                   const form = new FormData(event.currentTarget);
+                  const current = context.current;
+                  setTaskActivity({ runBase, label: "Saving task" });
                   void action(async () => {
                     await api(runBase + "/tasks", "POST", {
                       revision: taskDraft.revision, requirement_ids: selectedRequirements,
                       title: form.get("title"), description: form.get("description"),
                     });
-                    setPickedRequirements([]);
-                    setTaskDraft(null);
-                    setTab("Stories");
-                  });
+                    if (context.current === current) {
+                      setPickedRequirements([]);
+                      setTaskDraft(null);
+                    }
+                  }).finally(() => setTaskActivity(null));
                 }}>
                   <label>Task title<input name="title" defaultValue={taskDraft.title} required maxLength={200} /></label>
                   <label>What needs to be done?<textarea name="description" defaultValue={taskDraft.description} rows={5} required maxLength={4000} /></label>
-                  <button type="submit" className="primary" disabled={!canCreateWork || taskSelectionChanged}>Save task</button>
-                </form>}
+                  <div className="actions">
+                    <button type="submit" className="primary" disabled={!canCreateWork || taskSelectionChanged}>Save task</button>
+                    <button type="button" disabled={busy} onClick={() => { setTaskDraft(null); setTab("Requirements"); }}>Cancel task</button>
+                  </div>
+                </form>
               </section>
             )}
             {state && artifactTab[tab] && (

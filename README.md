@@ -840,8 +840,9 @@ is intentionally disabled with 409: every publish operation must use the project
   to work on, select one or several related requirements, and use **Add story** or
   **Add task**. Each item links every selected requirement. The configured LLM drafts a
   shared task title and implementation details for all selected requirements. Mock mode
-  composes this draft offline. Edit either field before saving. Open **Stories & Tasks** to review
-  the work. Approve the story before using **Generate tests** on that story.
+  composes this draft offline. Review and edit the draft in **Stories & Tasks** before saving.
+  Approve the story before using **Generate tests** on that story.
+  Progress appears in the relevant tab for extraction, stories and tasks, and test cases.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,
   findings, stories, test cases and traceability as CSV. Exports include saved edits.
