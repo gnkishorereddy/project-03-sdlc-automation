@@ -281,7 +281,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const [error, setError] = useState(""),
     [actor, setActor] = useState("Reviewer"),
     [comment, setComment] = useState(""),
-    [query, setQuery] = useState(""),
     [maxStories, setMax] = useState(8),
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false);
@@ -806,49 +805,19 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 {extractionStale && <p className="error" role="status">
                   Source versions or extraction scope changed. Extract into a new snapshot to continue.
                 </p>}
-                {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true} />}
-                {state?.requirements_only && (
-                  <div className="knowledge-buttons">
-                    <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length}
-                      onClick={() => submitJob(runBase + "/requirements/analysis/jobs", { revision: state.revision })}>
-                      {state.extraction?.analysis_performed ? "Analyze again" : "Analyze requirements"}
-                    </button>
-                    <label>Story limit
-                      <input type="number" min="1" max="20" value={maxStories}
-                        onChange={(event) => setMax(Number(event.target.value))} />
-                    </label>
-                    <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length
-                      || maxStories < 1 || maxStories > 20}
-                      onClick={() => submitJob(runBase + "/generate/jobs", { revision: state.revision, max_stories: maxStories })}>
-                      Generate stories and tests
-                    </button>
-                  </div>
-                )}
                 <ExtractRequirements key={base} names={Object.keys(documents)}
                   disabled={busy || workflowJobActive || !hasDocuments} reextract={!!state}
-                  submit={(body) => submitJob(base + "/requirements/jobs", body)} />
-                <details>
-                  <summary>Generate full workflow from documents</summary>
-                  <form className="knowledge-grid" onSubmit={(event) => {
-                    event.preventDefault();
-                    const text = query.trim();
-                    submitJob(base + "/jobs", {
-                      mode: text ? "query" : "document", ...(text ? { query: text } : {}),
-                      max_stories: maxStories, max_refine_rounds: 2,
-                    });
-                  }}>
-                    <label>Optional query
-                      <input placeholder="Blank processes complete documents" value={query} maxLength={4000}
-                        onChange={(event) => setQuery(event.target.value)} />
-                    </label>
-                    <label>Story limit
-                      <input type="number" min="1" max="20" required value={maxStories}
-                        onChange={(event) => setMax(Number(event.target.value))} />
-                    </label>
-                    <button disabled={busy || workflowJobActive || !hasDocuments}>Generate workflow</button>
-                  </form>
-                </details>
+                  storyLimit={maxStories} setStoryLimit={setMax}
+                  submit={(body) => submitJob(base + "/requirements/jobs", body)}
+                  generate={(body) => submitJob(base + "/jobs", body)} />
                 {!hasDocuments && <small>Upload a source document in Documents to start.</small>}
+                {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true} />}
+                {state?.requirements_only && !state.extraction?.analysis_performed && (
+                  <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length}
+                    onClick={() => submitJob(runBase + "/requirements/analysis/jobs", { revision: state.revision })}>
+                    Analyze requirements
+                  </button>
+                )}
               </section>
             )}
             {(tab === "Requirements" || tab === "Traceability") && uncoveredRequirements.length > 0 && (
@@ -1048,6 +1017,14 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                   Save draft
                 </button>
                 <button onClick={() => setEditing(null)}>Cancel</button>
+              </section>
+            )}
+            {tab === "Requirements" && state?.requirements_only && state.run.requirements.length > 0 && (
+              <section>
+                <button className="primary" type="button" disabled={busy || workflowJobActive || extractionStale || !!editing}
+                  onClick={() => submitJob(runBase + "/generate/jobs", { revision: state.revision, max_stories: maxStories })}>
+                  Generate stories and tests
+                </button>
               </section>
             )}
             {state && tab === "Traceability" && (

@@ -410,6 +410,15 @@ header {
   margin: 0;
 }
 
+.requirements-options {
+  margin-top: 14px;
+}
+
+button.primary {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
 .knowledge-buttons,
 .knowledge-checkbox {
   display: flex;

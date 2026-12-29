@@ -834,11 +834,11 @@ is intentionally disabled with 409: every publish operation must use the project
   **Source filters** to narrow by document or document type, and **Retrieval options** to
   choose a search method and maximum number of results. Expand individual hits for source metadata.
 - **Requirements** starts a background extraction in **Complete documents** or **Query** mode.
-  The saved snapshot shows its scope, source citations and analysis findings. Run analysis
-  during extraction or afterward. Edit, review, approve and download the saved requirements.
-  **Generate stories and tests** continues that snapshot using the same requirement IDs,
-  citations and valid approvals. **Generate full workflow from documents** starts a new run.
-  **Re-extract into a new snapshot** keeps the previous snapshot and its approval history.
+  Choose a document and select **Extract requirements** to run extraction and analysis together.
+  Review the saved requirements, citations and findings, then select **Generate stories and tests**
+  below the requirements. The saved IDs, citations and valid approvals carry forward.
+  **Advanced options** contains query mode, the story limit, and full workflow generation.
+  **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,
   findings, stories, test cases and traceability as CSV. Exports include saved edits.
 - **Settings → Reviewer feedback** saves guidance to project-scoped long-term memory for future runs.
