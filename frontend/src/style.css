@@ -799,6 +799,10 @@ progress::-webkit-progress-value {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+article > .editor {
+  margin: 16px 0 0;
+}
+
 .actions {
   justify-content: flex-start;
   flex-wrap: wrap;

@@ -587,6 +587,86 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   function artifacts(kind: ArtifactKind) {
     return state?.run[kind] ?? [];
   }
+  const editor = editing && (
+    <section className="editor">
+      {kind === "requirements" ? <h3>Edit requirement</h3> : <h2>Edit artifact</h2>}
+      <p>
+        {state?.requirements_only
+          ? "Saving an edited requirement clears its approval and analysis findings."
+          : kind === "requirements"
+            ? "Saving clears workflow approvals and semantic review."
+            : "Saving clears approvals and semantic review. Changing criteria removes stale tests."}
+      </p>
+      {typeof editing.category === "string" && <label>
+        Category
+        <select value={editing.category}
+          onChange={(event) => setEditing({ ...editing, category: event.target.value })}>
+          <option value="functional">Functional</option>
+          <option value="non_functional">Non-functional</option>
+          <option value="business_rule">Business rule</option>
+          <option value="constraint">Constraint</option>
+        </select>
+      </label>}
+      {Object.entries(editing)
+        .filter(
+          ([key, value]) =>
+            [
+              "text",
+              "title",
+              "as_a",
+              "i_want",
+              "so_that",
+              "preconditions",
+              "expected",
+              "acceptance_criteria",
+              "steps",
+            ].includes(key) &&
+            (typeof value === "string" || Array.isArray(value)),
+        )
+        .map(([key, value]) => (
+          <label key={key}>
+            {key === "text" ? "Requirement text" : key.replaceAll("_", " ")}
+            <textarea
+              autoFocus={kind === "requirements" && key === "text"}
+              value={
+                Array.isArray(value)
+                  ? value.join("\n")
+                  : String(value)
+              }
+              onChange={(e) =>
+                setEditing({
+                  ...editing,
+                  [key]: Array.isArray(value)
+                    ? e.target.value.split("\n").filter(Boolean)
+                    : e.target.value,
+                })
+              }
+            />
+          </label>
+        ))}
+      <button
+        disabled={busy}
+        onClick={() =>
+          void action(async () => {
+            await api(
+              runBase + "/artifacts/" + kind + "/" + editing.id,
+              "PUT",
+              {
+                payload: editing,
+                revision: editRevision,
+                actor,
+                comment,
+              },
+            );
+            setEditing(null);
+          })
+        }
+      >
+        Save draft
+      </button>
+      <button onClick={() => setEditing(null)}>Cancel</button>
+    </section>
+  );
   return (
     <div className="shell" data-sidebar-collapsed={sidebarCollapsed} data-sidebar-resizing={resizing}
       style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}>
@@ -1004,6 +1084,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           {status === "approved" ? "Select for story or task" : "Approve to select"}
                         </label>}
                         <button
+                          disabled={busy || editing?.id === a.id}
                           onClick={() => {
                             setEditRevision(state.revision);
                             setEditing({ ...a });
@@ -1046,88 +1127,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           Regenerate selected artifact
                         </button>}
                       </div>
+                      {kind === "requirements" && editing?.id === a.id && editor}
                     </article>
                   );
                 })}
               </>
             )}
-            {editing && (
-              <section className="editor">
-                <h2>Edit artifact</h2>
-                <p>
-                  {state?.requirements_only
-                    ? "Saving an edited requirement clears its approval and analysis findings."
-                    : "Saving clears approvals and semantic review. Changing criteria removes stale tests."}
-                </p>
-                {typeof editing.category === "string" && <label>
-                  Category
-                  <select value={editing.category}
-                    onChange={(event) => setEditing({ ...editing, category: event.target.value })}>
-                    <option value="functional">Functional</option>
-                    <option value="non_functional">Non-functional</option>
-                    <option value="business_rule">Business rule</option>
-                    <option value="constraint">Constraint</option>
-                  </select>
-                </label>}
-                {Object.entries(editing)
-                  .filter(
-                    ([key, value]) =>
-                      [
-                        "text",
-                        "title",
-                        "as_a",
-                        "i_want",
-                        "so_that",
-                        "preconditions",
-                        "expected",
-                        "acceptance_criteria",
-                        "steps",
-                      ].includes(key) &&
-                      (typeof value === "string" || Array.isArray(value)),
-                  )
-                  .map(([key, value]) => (
-                    <label key={key}>
-                      {key.replaceAll("_", " ")}
-                      <textarea
-                        value={
-                          Array.isArray(value)
-                            ? value.join("\n")
-                            : String(value)
-                        }
-                        onChange={(e) =>
-                          setEditing({
-                            ...editing,
-                            [key]: Array.isArray(value)
-                              ? e.target.value.split("\n").filter(Boolean)
-                              : e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                  ))}
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void action(async () => {
-                      await api(
-                        runBase + "/artifacts/" + kind + "/" + editing.id,
-                        "PUT",
-                        {
-                          payload: editing,
-                          revision: editRevision,
-                          actor,
-                          comment,
-                        },
-                      );
-                      setEditing(null);
-                    })
-                  }
-                >
-                  Save draft
-                </button>
-                <button onClick={() => setEditing(null)}>Cancel</button>
-              </section>
-            )}
+            {kind !== "requirements" && editor}
             {tab === "Stories" && tasks.length > 0 && (
               <section>
                 <h2>Tasks</h2>
