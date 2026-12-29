@@ -53,7 +53,7 @@ AnalyzeReq = AnalyzeRequest
 @app.get("/health")
 def health():
     return {"status": "ok", "llm": coord.s.llm_provider, "embeddings": coord.s.embedding_backend,
-            "embedding_signature": coord.embedder.signature, "retrieval_mode": coord.s.retrieval_mode,
+            "embedding_signature": coord.embedder.metadata, "retrieval_mode": coord.s.retrieval_mode,
             "reranker": coord.s.reranker, "token_backend": coord.s.token_backend,
             "context_token_budget": coord.s.context_token_budget, "ocr_enabled": coord.s.ocr_enabled}
 

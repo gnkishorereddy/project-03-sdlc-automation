@@ -43,6 +43,8 @@ class VectorStore:
         )
         self._close_client = finalize(self, self._client.close)
         self._collection = None
+        self._descriptor = None
+        self._needs_validation = False
         self._keyword_index = BM25Index([])
         try:
             self._load(rebuild)
@@ -114,11 +116,18 @@ class VectorStore:
         if (matrix.ndim != 2 or len(matrix) != len(self.chunks) or not np.isfinite(matrix).all()
                 or len({c.id for c in self.chunks}) != len(self.chunks)):
             raise ValueError("Corrupt index: chunk/vector rows or identifiers are inconsistent")
-        compatible = descriptor == self.embedder.signature and matrix.shape[1] == self.embedder.signature["dimensions"]
-        if descriptor is None and not rebuild:
-            # Legacy provenance is accepted only after actual vector equality, never inferred from dimension alone.
-            expected = self._embed(self.chunks)
-            compatible = expected.shape == matrix.shape and np.allclose(expected, matrix, atol=1e-6)
+        self._descriptor = descriptor
+        if not rebuild:
+            known = self.embedder.metadata
+            if descriptor is not None and (
+                any(descriptor.get(key) != value for key, value in known.items())
+                or descriptor.get("dimensions") != matrix.shape[1]
+                or ("dimensions" in known and descriptor != known)
+            ):
+                self._embedding_mismatch()
+            self._needs_validation = descriptor != known
+            if self._needs_validation and self.embedder.model_loaded:
+                self._validate_embeddings(matrix)
         if collection_name:
             try:
                 self._collection = self._client.get_collection(collection_name, embedding_function=None)
@@ -126,13 +135,29 @@ class VectorStore:
                 pass
         if rebuild:
             self._commit(self.chunks, self._embed(self.chunks), self.history)
-        elif not compatible:
-            raise ValueError("Embedding model/index mismatch. Run 'python cli.py reindex' with the desired embedding configuration.")
         elif self._collection is not None and self._collection.count() == len(self.chunks):
             self._keyword_index = BM25Index([embedding_text(chunk) for chunk in self.chunks])
         else:
-            self._commit(self.chunks, matrix, self.history)
+            self._commit(self.chunks, matrix, self.history, preserve_descriptor=True)
         self._discard_unused_collections()
+
+    @staticmethod
+    def _embedding_mismatch():
+        raise ValueError("Embedding model/index mismatch. Run 'python cli.py reindex' with the desired embedding configuration.")
+
+    def _validate_embeddings(self, matrix=None):
+        if not self._needs_validation:
+            return
+        if self._descriptor is None:
+            # Verify unsigned legacy data by re-embedding it before mixing or searching vectors.
+            matrix = self.matrix if matrix is None else matrix
+            expected = self._embed(self.chunks)
+            if expected.shape != matrix.shape or not np.allclose(expected, matrix, atol=1e-6):
+                self._embedding_mismatch()
+        elif self._descriptor != self.embedder.signature:
+            self._embedding_mismatch()
+        self._descriptor = self.embedder.signature
+        self._needs_validation = False
 
     def _discard_unused_collections(self):
         # A crash before or after swapping the snapshot can leave an unused staged collection.
@@ -141,13 +166,13 @@ class VectorStore:
             if collection.name.startswith("sdlc-") and collection.name != active:
                 _release_collection(self._client, collection.name)
 
-    def _save(self, chunks, matrix, history, collection):
+    def _save(self, chunks, matrix, history, collection, descriptor):
         with tempfile.NamedTemporaryFile(dir=self.dir, suffix=".npz", delete=False) as tmp:
             staged = Path(tmp.name)
             try:
                 np.savez(tmp, chunks=np.array(json.dumps([c.__dict__ for c in chunks])),
                          vectors=matrix if matrix is not None else np.empty((0, 0), dtype="float32"),
-                         history=np.array(json.dumps(history)), embedding=np.array(json.dumps(self.embedder.signature)),
+                         history=np.array(json.dumps(history)), embedding=np.array(json.dumps(descriptor)),
                          collection=np.array(collection.name if collection is not None else ""))
                 tmp.flush()
                 os.fsync(tmp.fileno())
@@ -161,8 +186,9 @@ class VectorStore:
             staged.unlink(missing_ok=True)
             raise
 
-    def _commit(self, chunks, matrix, history=None, progress=None):
+    def _commit(self, chunks, matrix, history=None, progress=None, *, preserve_descriptor=False):
         history = self.history if history is None else history
+        descriptor = self._descriptor if preserve_descriptor else self.embedder.signature
         if progress:
             progress("vector_indexing")
         collection = self._stage_collection(chunks, matrix)
@@ -170,12 +196,14 @@ class VectorStore:
             if progress:
                 progress("bm25_indexing")
             keyword_index = BM25Index([embedding_text(chunk) for chunk in chunks])
-            self._save(chunks, matrix, history, collection)
+            self._save(chunks, matrix, history, collection, descriptor)
         except BaseException:
             if collection is not None:
                 _release_collection(self._client, collection.name)
             raise
         self.chunks, self.history = chunks, history
+        self._descriptor = descriptor
+        self._needs_validation = self._needs_validation and bool(chunks) and preserve_descriptor
         self._keyword_index = keyword_index
         self._activate_collection(collection)
 
@@ -189,6 +217,7 @@ class VectorStore:
         if not chunks:
             return
         with self._lock:
+            self._validate_embeddings()
             vectors = self._embed(chunks)
             existing = self.matrix
             self._commit(self.chunks + chunks, vectors if existing is None else np.vstack([existing, vectors]))
@@ -216,6 +245,7 @@ class VectorStore:
                                       duplicate_of=duplicates)
             if progress:
                 progress("embedding_generation")
+            self._validate_embeddings()
             vectors = self._embed(staged)
             keep = [i for i, c in enumerate(self.chunks) if c.metadata.get("doc") != doc]
             matrix = np.vstack([self.matrix[keep], vectors]) if keep else vectors
@@ -231,7 +261,8 @@ class VectorStore:
             removed = len(self.chunks) - len(keep)
             history = [entry for entry in self.history if entry["doc"] != doc]
             if removed or len(history) != len(self.history):
-                self._commit([self.chunks[i] for i in keep], self.matrix[keep] if keep else None, history)
+                self._commit([self.chunks[i] for i in keep], self.matrix[keep] if keep else None, history,
+                             preserve_descriptor=True)
             return removed
 
     def docs(self):
@@ -303,6 +334,7 @@ class VectorStore:
             eligible = [i for i, c in enumerate(self.chunks) if self._match(c.metadata, filters)]
             dense, lexical = [], []
             if vector and self._collection is not None and eligible and limit > 0:
+                self._validate_embeddings()
                 q = normalize([self.embedder.embed_query(query)])[0]
                 if q.any():
                     by_id = {self.chunks[i].id: self.chunks[i] for i in eligible}

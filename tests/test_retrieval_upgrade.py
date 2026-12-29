@@ -167,6 +167,7 @@ def test_optional_tiktoken_backend_is_configured_explicitly(monkeypatch):
 
 def test_semantic_embeddings_pool_all_token_windows_and_record_revision(monkeypatch):
     windows = []
+    loads = []
     class Tokenizer:
         def num_special_tokens_to_add(self, pair=False):
             return 2
@@ -178,7 +179,7 @@ def test_semantic_embeddings_pool_all_token_windows_and_record_revision(monkeypa
         max_seq_length = 5
         tokenizer = Tokenizer()
         def __init__(self, *args, **kwargs):
-            pass
+            loads.append(True)
         def __getitem__(self, index):
             return SimpleNamespace(auto_model=SimpleNamespace(config=SimpleNamespace(_commit_hash="a" * 40)))
         def get_sentence_embedding_dimension(self):
@@ -188,16 +189,52 @@ def test_semantic_embeddings_pool_all_token_windows_and_record_revision(monkeypa
             return np.array([[len(text) + 1, 1] for text in texts], dtype="float32")
     monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=Model))
     embedder = SBERTEmbedder("fixture-model")
+    assert embedder.metadata["model"] == "fixture-model" and not loads
     vectors = embedder.embed(["zero one two three four five six seven"])
     assert len(windows) == 3 and "7" in windows[-1]
     assert vectors.shape == (1, 2) and np.linalg.norm(vectors[0]) == pytest.approx(1)
     assert embedder.signature["revision"] == "a" * 40
+    embedder.embed_query("cached model")
+    assert loads == [True]
+
+
+def test_lazy_model_is_shared_across_concurrent_embedding_requests(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import lru_cache
+    from threading import Event
+
+    from sdlc.rag import embeddings
+
+    monkeypatch.setattr(embeddings, "_sbert_embedder", lru_cache()(SBERTEmbedder))
+    entered, release = Event(), Event()
+    loads = []
+    model = object()
+
+    def initialize(embedder):
+        loads.append(True)
+        entered.set()
+        assert release.wait(5)
+        return model, embedder.metadata | {"revision": "a" * 40, "dimensions": 384}
+
+    monkeypatch.setattr(SBERTEmbedder, "_initialize_model", initialize)
+    settings = Settings(data_dir=tmp_path, sbert_model="custom-model")
+    embedder = embeddings.get_embedder(settings)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(embedder._load_model)
+        try:
+            assert entered.wait(5)
+            shared = embeddings.get_embedder(settings)
+            second = workers.submit(shared._load_model)
+        finally:
+            release.set()
+        assert first.result() is second.result() is model
+    assert loads == [True]
 
 
 def test_missing_optional_semantic_dependency_raises_instead_of_hashing(monkeypatch):
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)
     with pytest.raises(ValueError, match="Install sentence-transformers"):
-        SBERTEmbedder("fixture-model")
+        SBERTEmbedder("fixture-model").embed(["first embedding"])
 
 
 @pytest.mark.parametrize("updates", [

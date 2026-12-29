@@ -36,21 +36,41 @@ class LongTermMemory:
     def __init__(self, path: Path, embedder: Embedder, settings=None, rebuild=False):
         self.path, self.embedder, self.settings = Path(path), embedder, settings
         stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else []
-        signature = stored.get("embedding") if isinstance(stored, dict) else None
+        self._signature = stored.get("embedding") if isinstance(stored, dict) else None
         self.notes = stored.get("notes", []) if isinstance(stored, dict) else stored
+        self._needs_validation = False
         if self.notes:
-            compatible = signature == embedder.signature
-            if signature is None and not rebuild:
-                expected = embedder.embed_documents([note["text"] for note in self.notes])
-                old = np.array([note["vec"] for note in self.notes])
-                compatible = np.shape(expected) == old.shape and np.allclose(expected, old, atol=1e-6)
             if rebuild:
                 vectors = embedder.embed_documents([note["text"] for note in self.notes])
                 notes = [note | {"vec": vector} for note, vector in zip(self.notes, vectors)]
                 self._save(notes)
                 self.notes = notes
-            elif not compatible:
-                raise ValueError("Embedding model/memory mismatch. Run 'python cli.py reindex' to rebuild memory vectors.")
+            else:
+                known = embedder.metadata
+                if self._signature is not None and (
+                    any(self._signature.get(key) != value for key, value in known.items())
+                    or ("dimensions" in known and self._signature != known)
+                ):
+                    self._embedding_mismatch()
+                self._needs_validation = self._signature != known
+                if self._needs_validation and embedder.model_loaded:
+                    self._validate_embeddings()
+
+    @staticmethod
+    def _embedding_mismatch():
+        raise ValueError("Embedding model/memory mismatch. Run 'python cli.py reindex' to rebuild memory vectors.")
+
+    def _validate_embeddings(self):
+        if not self._needs_validation:
+            return
+        if self._signature is None:
+            expected = self.embedder.embed_documents([note["text"] for note in self.notes])
+            old = np.array([note["vec"] for note in self.notes])
+            if np.shape(expected) != old.shape or not np.allclose(expected, old, atol=1e-6):
+                self._embedding_mismatch()
+        elif self._signature != self.embedder.signature:
+            self._embedding_mismatch()
+        self._needs_validation = False
 
     def _save(self, notes):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +91,7 @@ class LongTermMemory:
             raise
 
     def remember(self, text, kind="feedback"):
+        self._validate_embeddings()
         vec = self.embedder.embed_query(text)
         notes = self.notes + [{"text": text, "kind": kind, "ts": time.time(), "vec": vec}]
         self._save(notes)
@@ -79,6 +100,7 @@ class LongTermMemory:
     def recall(self, query, k=3):
         if not self.notes:
             return []
+        self._validate_embeddings()
         q = self.embedder.embed_query(query)
         scored = sorted(((float(np.dot(q, np.array(n["vec"]))), n["text"]) for n in self.notes), reverse=True)
         return [text for score, text in scored[:k] if score > 0]

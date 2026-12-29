@@ -21,7 +21,9 @@ Keep only `LLM_PROVIDER` and provider/integration credentials in `.env`.
 Edit `sdlc/config.py` for model names, storage, embeddings, retrieval, OCR,
 timeouts and integration targets. Restart the API after changing settings.
 The mock provider works without an LLM key. Local MiniLM embeddings download public weights
-on first use, then can run from the cache offline.
+on the first operation that needs embeddings, such as document indexing or vector search.
+The server and health endpoint can start without loading the model weights. The loaded
+model is shared across workspaces in the same server process.
 
 Build React from the repository root before starting the API (also after UI changes).
 
