@@ -414,6 +414,10 @@ header {
   margin-top: 14px;
 }
 
+.requirement-suggestions {
+  margin: 12px 0;
+}
+
 button.primary {
   border-color: var(--accent-strong);
   background: var(--accent-soft);

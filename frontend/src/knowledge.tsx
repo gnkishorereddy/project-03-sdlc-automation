@@ -273,24 +273,42 @@ export function ExtractRequirements({ names, disabled, reextract, storyLimit, se
   </form>;
 }
 
-export function RequirementDetails({ report, analyzed }: { report: RequirementDetailsData; analyzed: boolean }) {
+const findingLabels: Record<string, string> = {
+  ambiguous: "Needs clarification",
+  incomplete: "Missing detail",
+  conflicting: "Possible conflict",
+  duplicate: "Possible duplicate",
+};
+
+export function RequirementDetails({ report, analyzed, requirementNumbers }: {
+  report: RequirementDetailsData;
+  analyzed: boolean;
+  requirementNumbers: ReadonlyMap<string, number>;
+}) {
   const { scope, findings = [], notes = [], requirements = [], citations = {} } = report;
   return <>
-    {scope && <>
-      <p>{scope.mode === "document" ? "Complete documents" : `Query · ${scope.query}`}
-        {" · "}Processed {scope.chunks_processed} of {scope.selected_document_chunks} selected chunks.</p>
-      {Object.keys(scope.filters).length > 0 && <details>
-        <summary>Applied source filters</summary><pre>{JSON.stringify(scope.filters, null, 2)}</pre>
-      </details>}
-    </>}
-    <h3>Analysis findings</h3>
-    {!analyzed ? <p>Analysis is pending for these requirements.</p> : findings.length === 0
-      ? <p>No findings reported.</p> : <ul>{findings.map((finding) =>
-        <li key={finding.id}>{finding.kind} · {finding.requirement_ids.join(", ")}
-          <p>{finding.description}</p></li>)}</ul>}
-    {notes.length > 0 && <details><summary>Processing notes</summary>
-      <ul>{notes.map((note, index) => <li key={index}>{note}</li>)}</ul>
+    {analyzed && findings.length > 0 && <details className="requirement-suggestions">
+      <summary>Review suggestions ({findings.length})</summary>
+      <p>Check these suggestions against the original document.</p>
+      <ul>{findings.map((finding) => (
+        <li key={finding.id}>
+          <strong>{findingLabels[finding.kind] ?? "Check this requirement"}</strong>
+          {finding.requirement_ids.map((id) => {
+            const number = requirementNumbers.get(id);
+            return number == null ? null : <React.Fragment key={id}>
+              {" · "}<a href={`#requirement-${number}`}>Requirement {number}</a>
+            </React.Fragment>;
+          })}
+          <p>{finding.description.replace(/\bREQ-[a-f0-9]{64}\b/gi, (id) => {
+            const number = requirementNumbers.get(id);
+            return number == null ? "the linked requirement" : `Requirement ${number}`;
+          })}</p>
+        </li>
+      ))}</ul>
     </details>}
+    {notes.some((note) => note.startsWith("Rejected unsupported requirement excerpt")) && (
+      <p>Some suggestions were skipped because they could not be matched to the document text.</p>
+    )}
     {scope && <button type="button" onClick={() => downloadJson("requirements.json", {
       requirements, findings, notes, scope, citations, analysis_performed: analyzed,
     })}>Download report JSON</button>}

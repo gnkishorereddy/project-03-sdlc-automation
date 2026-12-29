@@ -13,14 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, SecretStr
 
-from .config import data_directory, input_directory
+from .config import AUTH_SESSION_HOURS, data_directory, input_directory
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 bearer = HTTPBearer(auto_error=False)
-# A fresh signing key on restart also invalidates all previous sessions.
-_key = secrets.token_bytes(32)
 _lock = threading.Lock()
-_revoked: dict[str, int] = {}
 _iterations = 600_000
 _user_record = "salt, iterations, pbkdf2_sha256"
 _insert_user = """
@@ -60,6 +57,18 @@ def _user_database(root):
                 salt TEXT NOT NULL,
                 iterations INTEGER NOT NULL CHECK (iterations > 0),
                 pbkdf2_sha256 TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS auth_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                signing_key BLOB NOT NULL CHECK (length(signing_key) = 32)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS revoked_sessions (
+                token_id TEXT PRIMARY KEY NOT NULL,
+                expires_at INTEGER NOT NULL
             )
         """)
         legacy = root / "users.json"
@@ -108,13 +117,21 @@ def unauthorized(message="Invalid or expired session"):
 def require_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
     if not credentials:
         raise unauthorized()
-    try:
-        claims = jwt.decode(credentials.credentials, _key, algorithms=["HS256"],
-                            options={"require": ["sub", "iat", "exp", "jti"]})
-    except jwt.InvalidTokenError:
-        raise unauthorized() from None
-    with _lock:
-        if claims["jti"] in _revoked:
+    root = _account_root()
+    if not (root / "users.sqlite3").exists():
+        raise unauthorized()
+    with _user_database(root) as db:
+        row = db.execute("SELECT signing_key FROM auth_settings WHERE id = 1").fetchone()
+        if row is None:
+            raise unauthorized()
+        try:
+            claims = jwt.decode(credentials.credentials, row["signing_key"], algorithms=["HS256"],
+                                options={"require": ["sub", "iat", "exp", "jti"]})
+        except jwt.ExpiredSignatureError:
+            raise unauthorized("Session expired. Please sign in again.") from None
+        except jwt.InvalidTokenError:
+            raise unauthorized() from None
+        if db.execute("SELECT 1 FROM revoked_sessions WHERE token_id = ?", (claims["jti"],)).fetchone():
             raise unauthorized()
     return claims
 
@@ -147,10 +164,17 @@ def signup(data: Login, response: Response):
 
 def _session(username: str, response: Response):
     now = int(time.time())
-    expiry = now + 3600
+    expiry = now + AUTH_SESSION_HOURS * 3600
     claims = {"sub": username, "iat": now, "exp": expiry, "jti": secrets.token_hex(16)}
+    with _user_database(_account_root()) as db:
+        row = db.execute("SELECT signing_key FROM auth_settings WHERE id = 1").fetchone()
+        if row is None:
+            db.execute("INSERT INTO auth_settings VALUES (1, ?) ON CONFLICT(id) DO NOTHING",
+                       (secrets.token_bytes(32),))
+            row = db.execute("SELECT signing_key FROM auth_settings WHERE id = 1").fetchone()
+        token = jwt.encode(claims, row["signing_key"], algorithm="HS256")
     response.headers["Cache-Control"] = "no-store"
-    return {"access_token": jwt.encode(claims, _key, algorithm="HS256"), "token_type": "bearer",
+    return {"access_token": token, "token_type": "bearer",
             "username": username, "expires_at": expiry}
 
 
@@ -161,9 +185,8 @@ def current_user(claims=Depends(require_user)):
 
 @router.post("/logout")
 def logout(claims=Depends(require_user)):
-    now = time.time()
-    with _lock:
-        for token in [key for key, expiry in _revoked.items() if expiry <= now]:
-            del _revoked[token]
-        _revoked[claims["jti"]] = claims["exp"]
+    with _user_database(_account_root()) as db:
+        db.execute("DELETE FROM revoked_sessions WHERE expires_at <= ?", (int(time.time()),))
+        db.execute("INSERT INTO revoked_sessions VALUES (?, ?) ON CONFLICT(token_id) DO NOTHING",
+                   (claims["jti"], claims["exp"]))
     return {"logged_out": True}

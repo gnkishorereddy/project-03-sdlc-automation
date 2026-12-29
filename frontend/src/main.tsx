@@ -303,7 +303,9 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const ingestionActive = [...pendingUploads, ...jobs].some((job) => job.kind === "ingestion" && isActive(job));
   const needsManualReview = state?.semantic_review.method === "review_incomplete";
   const uncoveredIds = new Set(state?.requirements_only ? [] : state?.run.requirement_coverage?.requirements_without_stories);
-  const uncoveredRequirements = state?.run.requirements?.filter((requirement) => uncoveredIds.has(requirement.id)) ?? [];
+  const requirements = state?.run.requirements ?? [];
+  const requirementNumbers = new Map(requirements.map(({ id }, index) => [id, index + 1]));
+  const uncoveredRequirements = requirements.filter((requirement) => uncoveredIds.has(requirement.id));
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
@@ -811,7 +813,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                   submit={(body) => submitJob(base + "/requirements/jobs", body)}
                   generate={(body) => submitJob(base + "/jobs", body)} />
                 {!hasDocuments && <small>Upload a source document in Documents to start.</small>}
-                {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true} />}
+                {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true}
+                  requirementNumbers={requirementNumbers} />}
                 {state?.requirements_only && !state.extraction?.analysis_performed && (
                   <button type="button" disabled={busy || workflowJobActive || extractionStale || !state.run.requirements.length}
                     onClick={() => submitJob(runBase + "/requirements/analysis/jobs", { revision: state.revision })}>
@@ -826,7 +829,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 <details open={tab === "Traceability"}>
                   <summary>View uncovered requirements</summary>
                   <ul>{uncoveredRequirements.map((requirement) => (
-                    <li key={requirement.id}><strong>{requirement.id}</strong> {String(requirement.text)}</li>
+                    <li key={requirement.id}><strong>Requirement {requirementNumbers.get(requirement.id)}</strong> {String(requirement.text)}</li>
                   ))}</ul>
                 </details>
               </section>
@@ -838,17 +841,18 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             )}
             {state && artifactTab[tab] && (
               <>
-                <div className="stats">
+                {kind === "requirements" ? <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2> : <div className="stats">
                   <span>Snapshot revision {state.revision}</span>
                   {!state.requirements_only && <span>
                     Mapped criterion coverage {state.run.coverage.percent}%
                   </span>}
                   <span>{artifacts(kind).length} artifacts</span>
-                </div>
+                </div>}
                 {artifacts(kind).map((a) => {
+                  const number = kind === "requirements" ? requirementNumbers.get(a.id) : undefined;
                   const status = extractionStale && kind === "requirements" ? "stale" : artifactStatus(state, kind, a.id);
                   return (
-                    <article key={a.id}>
+                    <article key={a.id} id={number == null ? undefined : `requirement-${number}`}>
                       <div className="row">
                         <h3>{String(a.title || a.text)}</h3>
                         <span className={`badge status-${status}`}>
@@ -857,7 +861,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         {kind === "requirements" && uncoveredIds.has(a.id) && <span className="badge">No story</span>}
                       </div>
                       <small>
-                        {a.id} ? version {state.versions[kind + ":" + a.id]}
+                        {number == null ? `${a.id} · Version ${state.versions[kind + ":" + a.id]}` : `Requirement ${number}`}
                         {typeof a.category === "string" && ` · ${a.category.replaceAll("_", " ")}`}
                       </small>
                       {a.i_want !== undefined && (
@@ -880,8 +884,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         <p>Expected: {String(a.expected)}</p>
                       )}
                       <details>
-                        <summary>Traceability and supporting evidence</summary>
-                        <pre>
+                        <summary>{kind === "requirements" ? "Source evidence" : "Traceability and supporting evidence"}</summary>
+                        {kind !== "requirements" && <pre>
                           {JSON.stringify(
                             {
                               sources: a.sources,
@@ -891,12 +895,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                             null,
                             2,
                           )}
-                        </pre>
+                        </pre>}
                         {Array.isArray(a.sources) && a.sources.map((source, index) => {
                           const chunkId = typeof source === "string" ? source : source?.chunk_id;
                           return typeof chunkId === "string" && <div key={base + chunkId + ":" + index}>
                             {typeof source?.evidence === "string" && <blockquote>{source.evidence}</blockquote>}
-                            <SourceInspection api={api} base={base} chunkId={chunkId} />
+                            <SourceInspection api={api} base={base} chunkId={chunkId}
+                              label={kind === "requirements" ? (source?.doc ?? "View source") : undefined} />
                           </div>;
                         })}
                       </details>

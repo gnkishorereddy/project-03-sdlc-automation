@@ -88,9 +88,9 @@ Copy the returned `access_token` into Swagger's **Authorize** dialog or send
 Health, documentation, login and frontend assets remain public.
 
 React keeps its JWT in tab session storage and checks the current user on reload.
-Tokens expire after 60 minutes.
-Use one backend process. The signing key and logout revocations live in memory,
-so restarting the API signs everyone out.
+Sessions expire after eight hours. The signing key and logout revocations live in the
+local account SQLite database, so restarting the API preserves active sessions.
+Upgrading from the older in-memory key requires one fresh sign-in.
 
 ### Greenfield delivery and incidents
 

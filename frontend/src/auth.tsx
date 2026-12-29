@@ -45,11 +45,14 @@ export function ProtectedRoute({ children }: {
   const [busy, setBusy] = useState(!!sessionStorage.getItem(key));
   const [message, setMessage] = useState("");
   const [signup, setSignup] = useState(false);
+  const [verificationFailed, setVerificationFailed] = useState(false);
+  const [verificationAttempt, setVerificationAttempt] = useState(0);
 
   function clearSession(reason: string) {
     sessionStorage.removeItem(key);
     document.documentElement.dataset.theme = "dark";
     setUser(null);
+    setVerificationFailed(false);
     setMessage(reason);
   }
 
@@ -58,6 +61,7 @@ export function ProtectedRoute({ children }: {
     const expired = () => clearSession("Your session ended. Please sign in again.");
     window.addEventListener("session-ended", expired);
     if (sessionStorage.getItem(key)) {
+      setBusy(true);
       authorizedFetch("/auth/me")
         .then(async (response) => {
           if (response.status === 401) return;
@@ -65,14 +69,19 @@ export function ProtectedRoute({ children }: {
           const current = await response.json();
           if (active && sessionStorage.getItem(key)) setUser(current);
         })
-        .catch(() => { if (active) clearSession("Could not verify your session. Please sign in again."); })
+        .catch(() => {
+          if (active) {
+            setVerificationFailed(true);
+            setMessage("Could not check your session. Try again.");
+          }
+        })
         .finally(() => { if (active) setBusy(false); });
     }
     return () => {
       active = false;
       window.removeEventListener("session-ended", expired);
     };
-  }, []);
+  }, [verificationAttempt]);
 
   useEffect(() => {
     if (!user) return;
@@ -120,6 +129,7 @@ export function ProtectedRoute({ children }: {
       if (!response.ok) throw Error();
       const session = await response.json();
       sessionStorage.setItem(key, session.access_token);
+      setVerificationFailed(false);
       setSignup(false);
       setUser({ username: session.username, expires_at: session.expires_at });
     } catch {
@@ -148,6 +158,11 @@ export function ProtectedRoute({ children }: {
           placeholder={signup ? "At least 8 characters" : undefined} required />
         {signup && <PasswordField label="Confirm password" name="confirm" autoComplete="new-password" required />}
         {message && <div role="alert">{message}</div>}
+        {verificationFailed && <button type="button" disabled={busy} onClick={() => {
+          setMessage("");
+          setVerificationFailed(false);
+          setVerificationAttempt((attempt) => attempt + 1);
+        }}>Retry session check</button>}
         <button type="submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
         <div className="auth-switch">
           {signup ? "Already have an account?" : "New here?"}{" "}

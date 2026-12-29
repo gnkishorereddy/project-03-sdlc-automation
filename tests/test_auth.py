@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import closing
 
@@ -106,12 +108,42 @@ def test_session_logout(client):
     assert client.post("/auth/login", json={"username": "teacher", "password": "lesson-secret"}).is_success
 
 
-def test_expired_and_invalid_tokens(anonymous):
+def test_sessions_and_logout_survive_a_new_process(client):
+    signed_in = client.post("/auth/login", json={"username": "teacher", "password": "lesson-secret"}).json()
+    token = signed_in["access_token"]
+    headers = {"Authorization": "Bearer " + token}
+    assert 8 * 3600 - 5 <= signed_in["expires_at"] - int(time.time()) <= 8 * 3600
+
+    def check_from_new_process():
+        script = """
+import sys
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
+from sdlc.auth import require_user
+try:
+    print(require_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=sys.stdin.read()))["sub"])
+except HTTPException as error:
+    print(error.status_code)
+"""
+        result = subprocess.run([sys.executable, "-c", script], input=token, capture_output=True,
+                                text=True, check=True, timeout=15)
+        return result.stdout.strip()
+
+    assert check_from_new_process() == "teacher"
+    assert client.post("/auth/logout", headers=headers).is_success
+    assert check_from_new_process() == "401"
+
+
+def test_expired_and_invalid_tokens(client, tmp_path):
+    with closing(sqlite3.connect(tmp_path / "data" / "users.sqlite3")) as db:
+        signing_key, = db.execute("SELECT signing_key FROM auth_settings WHERE id = 1").fetchone()
     now = int(time.time())
     claims = {"sub": "teacher", "iat": now - 90, "exp": now - 1, "jti": "expired"}
-    expired = jwt.encode(claims, auth._key, algorithm="HS256")
+    expired = jwt.encode(claims, signing_key, algorithm="HS256")
     invalid = jwt.encode(dict(claims, exp=now + 60), b"x" * 32, algorithm="HS256")
     for token in [expired, invalid, "malformed"]:
-        result = anonymous.get("/projects", headers={"Authorization": "Bearer " + token})
+        result = client.get("/projects", headers={"Authorization": "Bearer " + token})
         assert result.status_code == 401
         assert result.headers["www-authenticate"] == "Bearer"
+        if token == expired:
+            assert result.json()["detail"] == "Session expired. Please sign in again."

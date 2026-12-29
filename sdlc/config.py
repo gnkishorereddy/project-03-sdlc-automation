@@ -41,6 +41,7 @@ def standalone_directory(output: Path) -> Path:
 
 
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+AUTH_SESSION_HOURS = 8
 
 _integration_defaults = {
     "GITHUB_REPOSITORY": "",  # owner/repository
