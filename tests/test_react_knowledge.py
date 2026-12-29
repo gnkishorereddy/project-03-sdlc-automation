@@ -202,15 +202,17 @@ def test_query_snapshot_checks_source_scope_and_reextraction_keeps_prior_approva
     base = f"/projects/{project}"
     source = b"# Library\n\nFR-1: The library system must record each returned book."
     assert client.post(base + "/documents", files={"file": ("library.md", source)}).is_success
-    request = {"mode": "query", "query": "returned book", "retrieval_mode": "keyword", "doc": "library.md"}
+    request = {"mode": "query", "query": "returned book", "doc": "library.md", "analyze": True}
     response = client.post(base + "/requirements/jobs", json=request)
     assert response.is_success, response.text
     job = wait_for_job(client, project, response.json()["id"])
     assert job["status"] == "completed", job
     path = base + "/runs/" + job["run_id"]
     state = client.get(path).json()
+    assert state["run"]["scope"]["mode"] == "query"
     assert state["run"]["scope"]["query"] == request["query"]
     requirement = state["run"]["requirements"][0]
+    assert {citation["doc"] for citation in requirement["sources"]} == {"library.md"}
     approve = {"kind": "requirements", "artifact_id": requirement["id"], "decision": "approved",
                "revision": 1, "actor": "Teacher", "comment": ""}
     before = client.post(path + "/decisions", json=approve).json()

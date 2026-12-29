@@ -288,7 +288,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const [error, setError] = useState(""),
     [actor, setActor] = useState("Reviewer"),
     [comment, setComment] = useState(""),
-    [maxStories, setMax] = useState(8),
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<Artifact | null>(null),
@@ -893,8 +892,9 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               </section>
               <Search key={base} api={api} base={base} names={Object.keys(documents)} />
               {Object.entries(documents).length > 0 && <section>
-                <h2>Uploaded documents</h2>
-                {Object.entries(documents).map(([name, details]) => (
+                <details className="document-tool">
+                  <summary>Uploaded documents</summary>
+                  {Object.entries(documents).map(([name, details]) => (
                     <article className="document-card" key={name}>
                       <div className="row">
                         <h3>{name}</h3>
@@ -917,7 +917,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         {(details.version ?? 1) > 1 ? "Delete document and versions" : "Delete document"}
                       </button>
                     </article>
-                ))}
+                  ))}
+                </details>
               </section>}
             </>)}
             {tab === "Requirements" && (
@@ -927,9 +928,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </p>}
                 <ExtractRequirements key={base} names={Object.keys(documents)}
                   disabled={busy || workflowJobActive || !hasDocuments} reextract={!!state}
-                  storyLimit={maxStories} setStoryLimit={setMax}
-                  submit={(body) => submitJob(base + "/requirements/jobs", body)}
-                  generate={(body) => submitJob(base + "/jobs", body)} />
+                  submit={(body) => submitJob(base + "/requirements/jobs", body)} />
                 {!hasDocuments && <small>Upload a source document in Documents to start.</small>}
                 {state && <RequirementDetails report={state.run} analyzed={state.extraction?.analysis_performed ?? true}
                   requirementNumbers={requirementNumbers} />}

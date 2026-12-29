@@ -205,71 +205,37 @@ function downloadJson(filename: string, value: unknown) {
   download(filename, new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
 }
 
-export function ExtractRequirements({ names, disabled, reextract, storyLimit, setStoryLimit, submit, generate }: {
+export function ExtractRequirements({ names, disabled, reextract, submit }: {
   names: string[];
   disabled: boolean;
   reextract: boolean;
-  storyLimit: number;
-  setStoryLimit: (limit: number) => void;
   submit: (body: Record<string, unknown>) => void;
-  generate: (body: Record<string, unknown>) => void;
 }) {
-  const [scope, setScope] = useState("document");
   const [document, setDocument] = useState("");
   const selectedDocument = names.includes(document) ? document : "";
   const fileSelection = <>
     <label>Choose document
-      <select name="doc" value={selectedDocument} onChange={(event) => setDocument(event.target.value)}>
+      <select value={selectedDocument} onChange={(event) => setDocument(event.target.value)}>
         <option value="">All project documents</option>
         {names.map((name) => <option key={name}>{name}</option>)}
       </select>
     </label>
+    <label>Query (optional)
+      <input name="query" maxLength={4000} placeholder="For example, invoice approval rules" />
+      <small>Extract from matching passages. Leave blank to process the full selection.</small>
+    </label>
     <button className="primary" type="submit" disabled={disabled}>Extract requirements</button>
   </>;
-  return <form onInvalidCapture={(event) => {
-    if (!(event.target instanceof HTMLElement)) return;
-    for (let panel = event.target.closest("details"); panel; panel = panel.parentElement?.closest("details") ?? null) {
-      panel.open = true;
-    }
-  }} onSubmit={(event) => {
+  return <form onSubmit={(event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const queryOptions = scope === "query" ? {
-      query: form.get("query"), retrieval_mode: form.get("retrieval_mode"), k: Number(form.get("k")),
-    } : {};
-    const source = { mode: scope, ...sourceOptions(form), ...queryOptions };
-    const button = (event.nativeEvent as SubmitEvent).submitter;
-    if (button instanceof HTMLButtonElement && button.value === "full-workflow") {
-      generate({ ...source, max_stories: storyLimit });
-    } else {
-      submit({ ...source, analyze: true });
-    }
+    const query = String(new FormData(event.currentTarget).get("query") ?? "").trim();
+    submit({ mode: query ? "query" : "document", query: query || undefined, doc: selectedDocument || undefined, analyze: true });
   }}>
     {reextract ? <details>
       <summary>Extract requirements again</summary>
       <p>Creates a new run.</p>
       {fileSelection}
     </details> : fileSelection}
-    <details className="requirements-options">
-      <summary>Advanced options</summary>
-      <div className="knowledge-grid">
-        <label>Processing scope<select value={scope} onChange={(event) => setScope(event.target.value)}>
-          <option value="document">Complete documents</option><option value="query">Query</option>
-        </select></label>
-        {!selectedDocument && <label>Document type<select name="doc_type">
-          <option value="">Any type</option>
-          {documentTypes.map((type) => <option key={type}>{type}</option>)}
-        </select></label>}
-        {scope === "query" && <label>Query<input name="query" required maxLength={4000} /></label>}
-        <label>Story limit
-          <select value={storyLimit} onChange={(event) => setStoryLimit(Number(event.target.value))}>
-            {Array.from({ length: 20 }, (_, index) => index + 1).map((limit) => <option key={limit}>{limit}</option>)}
-          </select>
-        </label>
-      </div>
-      {scope === "query" && <RetrievalControls defaultK={8} />}
-      <button type="submit" value="full-workflow" disabled={disabled}>Generate full workflow</button>
-    </details>
   </form>;
 }
 

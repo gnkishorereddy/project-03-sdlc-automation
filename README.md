@@ -827,21 +827,21 @@ is intentionally disabled with 409: every publish operation must use the project
 - **Documents** uploads PDF, DOCX, Markdown, text or Excel files into the selected project.
   Choose a document type and set scanned-PDF OCR to **Enabled** or **Disabled** for that upload.
   **Disabled** is selected initially. Per-file cards show actual upload/processing stages, elapsed time
-  and errors. Successful cards show the document type and when it is ready to search.
+  and errors. Expand **Uploaded documents** to see document types, search readiness, and available actions.
   **Upload history** shows current and previous uploads when a file has been replaced.
   OCR still requires the server-side Tesseract setup.
   Document search on the same page supports vector, keyword and hybrid retrieval. Expand
   **Source filters** to narrow by document or document type, and **Retrieval options** to
   choose a search method and maximum number of results. Expand individual hits for source metadata.
-- **Requirements** starts a background extraction in **Complete documents** or **Query** mode.
-  Choose a document and select **Extract requirements** to run extraction and analysis together.
+- **Requirements** extracts and analyzes requirements in the background. Choose one document
+  or **All project documents**, then select **Extract requirements**. Enter an optional query
+  to extract from matching passages in the selection. Leave it blank to process complete documents.
   Review the saved requirements, citations and findings. Approve the requirements you want
   to work on, select one or several related requirements, and use **Draft one story** or
   **Add task**. Each item links every selected requirement. The configured LLM drafts a
   shared task title and implementation details for all selected requirements. Mock mode
   composes this draft offline. Edit either field before saving. Open **Stories & Tasks** to review
   the work. Approve the story before using **Generate tests** on that story.
-  **Advanced options** contains query mode, the story limit, and full workflow generation.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,
   findings, stories, test cases and traceability as CSV. Exports include saved edits.
