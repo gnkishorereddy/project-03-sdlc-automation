@@ -15,7 +15,7 @@ from .auth import require_user
 from . import delivery, engineering
 from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
-from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
+from .models import RequirementAnalysisReport, RunResult, TaskContent, Text, ValidatedModel
 from .persistence import write_json, write_text
 from .storage import safe_path
 from .validation import (AnalyzeRequest, GenerateFromRequirementsRequest, GenerateRequest, RequirementRequest,
@@ -206,6 +206,11 @@ def continue_job(project: str, run: str, req: GenerateFromRequirementsRequest):
 @router.post("/{project}/runs/{run}/stories/jobs", status_code=202)
 def draft_selected_story(project: str, run: str, req: RequirementSelection, user=Depends(require_user)):
     return invoke(lambda: service().selected_story_job(project, run, req, user["sub"]))
+
+
+@router.post("/{project}/runs/{run}/tasks/draft")
+def draft_task(project: str, run: str, req: RequirementSelection) -> TaskContent:
+    return invoke(lambda: service().draft_task(project, run, req))
 
 
 @router.post("/{project}/runs/{run}/tasks", status_code=201)

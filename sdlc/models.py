@@ -15,6 +15,11 @@ class ValidatedModel(BaseModel):
     model_config = ConfigDict(extra="forbid", revalidate_instances="always")
 
 
+class TaskContent(ValidatedModel):
+    title: Annotated[Text, Field(max_length=200)]
+    description: Annotated[Text, Field(max_length=4000)]
+
+
 class StoryFields(ValidatedModel):
     title: Text
     as_a: Text

@@ -837,8 +837,9 @@ is intentionally disabled with 409: every publish operation must use the project
   Choose a document and select **Extract requirements** to run extraction and analysis together.
   Review the saved requirements, citations and findings. Approve the requirements you want
   to work on, select one or several related requirements, and use **Draft one story** or
-  **Add task**. Each item links every selected requirement. The task form suggests an
-  editable title and description from that selection. Open **Stories & Tasks** to review
+  **Add task**. Each item links every selected requirement. The configured LLM drafts a
+  shared task title and implementation details for all selected requirements. Mock mode
+  composes this draft offline. Edit either field before saving. Open **Stories & Tasks** to review
   the work. Approve the story before using **Generate tests** on that story.
   **Advanced options** contains query mode, the story limit, and full workflow generation.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.

@@ -5,6 +5,7 @@ import re
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from textwrap import shorten
 
 from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate
@@ -137,8 +138,26 @@ class MockLLM(LLM):
         if "INPUT_JSON:" in prompt:
             payload = json.JSONDecoder().raw_decode(prompt.split("INPUT_JSON:", 1)[1].lstrip())[0]
         fn = {"requirements": self._requirements, "analyze_requirements": self._analysis,
-              "user_stories": self._stories, "test_cases": self._tests, "refine": self._refine}[task]
+              "user_stories": self._stories, "task_draft": self._task_draft,
+              "test_cases": self._tests, "refine": self._refine}[task]
         return json.dumps(fn(prompt, payload))
+
+    @staticmethod
+    def _task_draft(prompt, payload):
+        details = {}
+        for label, text in payload["requirements"].items():
+            statement = re.sub(r"^(?:FR|NFR|BR|CON|REQ|C)-[\w-]+[:.]?\s*", "", text, flags=re.I)
+            action = re.sub(r"^(?:the|this)\s+[^.!?]{1,60}?\s+(?:must|shall|should)\s+", "", statement, flags=re.I)
+            details[label] = action[:1].upper() + action[1:]
+        actions = [detail.rstrip(".") for detail in details.values()]
+        separator = " + "
+        title = separator.join(actions)
+        if len(title) > 200:
+            width = (200 - len(separator) * (len(actions) - 1)) // len(actions)
+            if width < 1:
+                raise ValueError("Select fewer related requirements for a single task draft.")
+            title = separator.join(shorten(action, width=width, placeholder="…") for action in actions)
+        return {"title": title, "details": details}
 
     def _requirements(self, prompt, payload):
         context = prompt.split("CONTEXT:", 1)[1].split("INPUT_JSON:", 1)[0].strip()

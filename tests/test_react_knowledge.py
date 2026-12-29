@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from sdlc.llm import MockLLM
 from sdlc.validation import GenerateRequest
 from sdlc.workbench_api import service
 
@@ -18,7 +19,7 @@ def wait_for_job(client, project, job_id):
     raise AssertionError("Background job did not finish")
 
 
-def test_selected_requirements_create_one_story_or_task_and_tests_are_separate(client):
+def test_selected_requirements_create_one_story_or_task_and_tests_are_separate(client, monkeypatch):
     project = client.post("/projects", json={"name": "Selected work items"}).json()["id"]
     base = f"/projects/{project}"
     document = b"""# Invoice workflow
@@ -53,7 +54,7 @@ FR-3: The system must archive invoices after approval.
     for approved_first in (False, True):
         if approved_first:
             decide(selected[0], "approved")
-        for endpoint, body in (("/stories/jobs", selection), ("/tasks", task_request)):
+        for endpoint, body in (("/stories/jobs", selection), ("/tasks/draft", selection), ("/tasks", task_request)):
             response = client.post(path + endpoint, json=body)
             assert response.status_code == 409, response.text
             assert "Approve every selected requirement" in response.json()["detail"]
@@ -61,9 +62,33 @@ FR-3: The system must archive invoices after approval.
     decide(selected[1], "rejected")
     assert client.post(path + "/tasks", json=task_request).status_code == 409
     decide(selected[1], "approved")
-    task = client.post(path + "/tasks", json=task_request)
+    draft = client.post(path + "/tasks/draft", json=selection)
+    assert draft.is_success, draft.text
+    content = draft.json()
+    for field in ("title", "description"):
+        assert "invoice number" in content[field]
+        assert "duplicate invoices" in content[field]
+        assert "archive" not in content[field]
+    assert not client.get(path).json().get("tasks")
+
+    with monkeypatch.context() as patch:
+        attempts = []
+
+        def incomplete_draft(prompt, payload):
+            attempts.append(payload["requirements"])
+            return {"title": "Validate invoice numbers", "details": {"R1": "Validate the invoice number."}}
+
+        patch.setattr(MockLLM, "_task_draft", staticmethod(incomplete_draft))
+        incomplete = client.post(path + "/tasks/draft", json=selection)
+        assert incomplete.status_code == 502, incomplete.text
+        assert len(attempts) == 2
+        assert set(attempts[0]) == {"R1", "R2"}
+        assert not client.get(path).json().get("tasks")
+
+    task = client.post(path + "/tasks", json={**selection, **content, "title": "Validate and deduplicate invoices"})
     assert task.status_code == 201, task.text
     assert task.json()["tasks"][0]["requirement_ids"] == selected
+    assert task.json()["tasks"][0]["title"] == "Validate and deduplicate invoices"
     assert task.json()["run"]["stories"] == task.json()["run"]["test_cases"] == []
 
     response = client.post(path + "/stories/jobs", json=selection)

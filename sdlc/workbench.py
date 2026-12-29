@@ -17,6 +17,7 @@ from threading import RLock, BoundedSemaphore
 
 from .agents.coordinator import Coordinator
 from .agents.quality import QualityReviewAgent
+from .agents.task import TaskDraftAgent
 from .agents.user_story import UserStoryAgent
 from .agents.test_case import TestCaseAgent
 from .agents.requirements import requirement_batches, requirement_context
@@ -381,6 +382,17 @@ class Workbench:
         with self.project_lock(project):
             get_selection()
             return self._submit_background_job(project, "story", generate, lambda state, elapsed: {"run_id": run_id})
+
+    def draft_task(self, project, run_id, request):
+        with self.project_lock(project):
+            state = self._checked_run(project, run_id, request.revision)
+            requirements = self._selected_requirements(project, state, request.requirement_ids)
+            coordinator = self.coordinator(project)
+        draft = TaskDraftAgent(coordinator.llm, ShortTermMemory(), coordinator.long).run(requirements)
+        with self.project_lock(project):
+            state = self._checked_run(project, run_id, request.revision)
+            self._selected_requirements(project, state, request.requirement_ids)
+        return draft
 
     def create_task(self, project, run_id, request, actor):
         with self.project_lock(project):

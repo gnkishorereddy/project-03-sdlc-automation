@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .models import Requirement, Text
+from .models import Requirement, TaskContent, Text
 
 Query = Annotated[Text, Field(max_length=4000)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
@@ -91,9 +91,8 @@ class RequirementSelection(SnapshotRevision):
     requirement_ids: list[Text] = Field(min_length=1)
 
 
-class TaskRequest(RequirementSelection):
-    title: Annotated[Text, Field(max_length=200)]
-    description: Annotated[Text, Field(max_length=4000)]
+class TaskRequest(RequirementSelection, TaskContent):
+    pass
 
 
 class RequirementRequest(ProcessingRequest):

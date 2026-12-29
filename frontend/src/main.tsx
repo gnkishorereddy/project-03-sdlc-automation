@@ -122,18 +122,6 @@ function artifactStatus(snapshot: State, kind: ArtifactKind, id: string) {
   return approval && approval.version === snapshot.versions[key] ? approval.action : "draft";
 }
 
-function taskDefaults(requirements: Artifact[], numbers: Map<string, number>) {
-  const texts = requirements.map(({ text }) => String(text).trim());
-  const action = texts[0].replace(/^(?:the|this)\s+[^.!?]{1,60}?\s+(?:must|shall|should)\s+/i, "").replace(/\.$/, "") || texts[0];
-  const extra = texts.length - 1;
-  const suffix = extra ? ` (+${extra} related ${extra === 1 ? "requirement" : "requirements"})` : "";
-  const title = (action.charAt(0).toUpperCase() + action.slice(1)).slice(0, 100).trimEnd() + suffix;
-  const description = requirements.map(({ id }, index) =>
-    `- Requirement ${numbers.get(id)} — ${texts[index]}`,
-  ).join("\n\n");
-  return { title, description: description.length > 4000 ? description.slice(0, 3999).trimEnd() + "…" : description };
-}
-
 const isActive = (job: Job) => job.status === "queued" || job.status === "running";
 
 async function api<T>(
@@ -307,7 +295,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [impact, setImpact] = useState<{ extraction_stale?: boolean; requirement_ids?: string[] } | null>(null),
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
-  const [taskDraft, setTaskDraft] = useState<{ title: string; description: string } | null>(null);
+  const [taskDraft, setTaskDraft] = useState<{ title: string; description: string; revision: number } | null>(null);
+  const [draftingTask, setDraftingTask] = useState(false);
   const addingTask = taskDraft !== null;
   const context = useRef({ project: "", run: "" });
   const snapshotRequest = useRef(0);
@@ -329,12 +318,12 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const requirementNumbers = new Map(requirements.map(({ id }, index) => [id, index + 1]));
   const uncoveredRequirements = requirements.filter((requirement) => uncoveredIds.has(requirement.id));
   const staleRequirementIds = new Set(impact?.requirement_ids);
-  const selectedItems = requirements.filter(({ id }) => pickedRequirements.includes(id)
+  const selectedRequirements = requirements.map(({ id }) => id).filter((id) => pickedRequirements.includes(id)
     && !staleRequirementIds.has(id) && state && artifactStatus(state, "requirements", id) === "approved");
-  const selectedRequirements = selectedItems.map(({ id }) => id);
   const tasks = state?.tasks ?? [];
   const canCreateWork = !busy && !workflowJobActive && !extractionStale && !editing && selectedRequirements.length > 0;
-  const taskSelectionChanged = addingTask && selectedItems.length !== pickedRequirements.length;
+  const taskSelectionChanged = taskDraft !== null
+    && (selectedRequirements.length !== pickedRequirements.length || taskDraft.revision !== state?.revision);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
@@ -480,6 +469,18 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]);
       onQueued?.();
     });
+  }
+  function draftTask(revision: number) {
+    const current = context.current;
+    setDraftingTask(true);
+    void action(async () => {
+      const draft = await api<{ title: string; description: string }>(runBase + "/tasks/draft", "POST", {
+        revision, requirement_ids: selectedRequirements,
+      });
+      if (context.current !== current) return;
+      setPickedRequirements(selectedRequirements);
+      setTaskDraft({ ...draft, revision });
+    }, false).finally(() => setDraftingTask(false));
   }
   async function deleteProject() {
     if (!selectedProject || busy) return;
@@ -971,24 +972,19 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         setTab("Stories");
                       })}>Draft one story</button>
                     <button type="button" disabled={addingTask ? busy : !canCreateWork}
-                      onClick={() => {
-                        if (addingTask) {
-                          setTaskDraft(null);
-                        } else {
-                          setPickedRequirements(selectedRequirements);
-                          setTaskDraft(taskDefaults(selectedItems, requirementNumbers));
-                        }
-                      }}>{addingTask ? "Cancel task" : "Add task"}</button>
+                      onClick={() => addingTask ? setTaskDraft(null) : draftTask(state.revision)}>
+                      {draftingTask ? "Drafting task…" : addingTask ? "Cancel task" : "Add task"}
+                    </button>
                   </div>
                 </div>
-                {taskSelectionChanged && <p role="status">A selected requirement needs approval. Cancel this draft to change your selection.</p>}
+                {taskSelectionChanged && <p role="status">Requirements or approvals changed. Cancel this draft and create a new one.</p>}
                 {taskDraft && <form onSubmit={(event) => {
                   event.preventDefault();
                   if (!canCreateWork || taskSelectionChanged) return;
                   const form = new FormData(event.currentTarget);
                   void action(async () => {
                     await api(runBase + "/tasks", "POST", {
-                      revision: state.revision, requirement_ids: selectedRequirements,
+                      revision: taskDraft.revision, requirement_ids: selectedRequirements,
                       title: form.get("title"), description: form.get("description"),
                     });
                     setPickedRequirements([]);
