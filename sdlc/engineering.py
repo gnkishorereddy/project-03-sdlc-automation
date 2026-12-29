@@ -173,13 +173,44 @@ def _load(bench, project, run, story_id=None):
         write_json(path, workflow)
     if updated:
         _with_code_export(bench, project, run, workflow)
-    approved = upstream["approvals"]["stories"]
-    workflow = {**workflow, "blockers": blockers, "design_scope": design_scope,
-                "approved_stories": [{"id": story["id"], "title": story["title"], "acceptance_criteria": story["acceptance_criteria"]}
-                                     for story in facts["stories"] if story["id"] in approved]}
+    workflow = {**workflow, "blockers": blockers, "design_scope": design_scope}
     if story_id is not None:
         return _load_story(bench, project, run, story_id, workflow, facts)
+    workflow["approved_stories"] = _approved_stories(bench, project, run, workflow, facts["stories"])
     return workflow, facts
+
+
+def _story_blockers(workflow, story):
+    blockers = list(workflow["blockers"])
+    linked = set(story["requirement_ids"])
+    if not linked or not linked <= workflow["upstream"]["approvals"]["requirements"].keys():
+        blockers.append("Reapprove the requirements linked to this story before continuing.")
+    return blockers
+
+
+def _story_basis(workflow, story):
+    approval = workflow["upstream"]["approvals"]["stories"][story["id"]]
+    return _fingerprint([workflow["design_basis"], workflow.get("design_revision", 0),
+                         "design" in workflow["stages"], story, approval])
+
+
+def _approved_stories(bench, project, run, workflow, stories):
+    approved = workflow["upstream"]["approvals"]["stories"]
+    summaries = []
+    for story in stories:
+        if story["id"] not in approved:
+            continue
+        status = "not_started"
+        path = _workflow_path(bench, project, run, story["id"])
+        if path.is_file():
+            saved = read_json(path)
+            if saved["basis"] == _story_basis(workflow, story):
+                status = saved["stages"].get("development", {}).get("status", status)
+                if status != "not_started" and _story_blockers(workflow, story):
+                    status = "blocked"
+        summaries.append({"id": story["id"], "title": story["title"], "acceptance_criteria": story["acceptance_criteria"],
+                          "development_status": status})
+    return summaries
 
 
 def _load_story(bench, project, run, story_id, project_workflow, facts):
@@ -190,12 +221,9 @@ def _load_story(bench, project, run, story_id, project_workflow, facts):
         raise ValueError("Select an approved story for delivery.")
     linked = set(story["requirement_ids"])
     requirements = [item for item in facts["requirements"] if item["id"] in linked]
-    blockers = list(project_workflow["blockers"])
-    if not linked or not linked <= approvals["requirements"].keys():
-        blockers.append("Reapprove the requirements linked to this story before continuing.")
+    blockers = _story_blockers(project_workflow, story)
     design = project_workflow["stages"].get("design")
-    basis = _fingerprint([project_workflow["design_basis"], project_workflow.get("design_revision", 0), bool(design),
-                          story, approvals["stories"][story_id]])
+    basis = _story_basis(project_workflow, story)
     # A new lane's revision also identifies the design and story the user first saw.
     saved = read_json(path) if path.exists() else {"revision": int(basis[:12], 16), "basis": basis, "stages": {},
                                                    "history": [], "publications": [], "assignee": None}
@@ -536,6 +564,8 @@ def _save_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
     workflow["revision"] += 1
     if stage == "design":
         workflow["design_revision"] = workflow["revision"]
+        workflow["approved_stories"] = _approved_stories(context.bench, context.project, context.run, workflow,
+                                                        state["facts"]["stories"])
     workflow["history"].append({"stage": stage, "action": action, "actor": context.actor, "at": time.time()})
     _save_workflow(context, workflow)
     return {"result": _with_code_export(context.bench, context.project, context.run, workflow, context.story_id)}

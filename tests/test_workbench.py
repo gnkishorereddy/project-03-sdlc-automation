@@ -623,12 +623,16 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
                     "decision": "approved", "actor": "Teacher", "revision": state["revision"]})
                 assert response.is_success, response.text
 
+    def development_statuses(workflow=None):
+        return {story["id"]: story["development_status"] for story in (workflow or current())["approved_stories"]}
+
     design = action("design", "generate")
     assert design.is_success, design.text
     assert not design.json()["approved_stories"]
     assert len(design.json()["stages"]["design"]["artifact"]["coverage"]) == len(state["run"]["requirements"])
     approve_story(first)
     assert [story["id"] for story in current()["approved_stories"]] == [first["id"]]
+    assert development_statuses() == {first["id"]: "not_started"}
     response = client.post(path, params={"story_id": second["id"]}, json={"stage": "development", "action": "generate", "revision": 0})
     assert response.status_code == 409 and "approved story" in response.text
     pending = action("development", "generate", first)
@@ -639,6 +643,7 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
                             json={"revision": current(first)["revision"], "assignee": "Asha"})
     assert assignment.is_success and assignment.json()["assignee"] == "Asha"
     assert action("development", "generate", first).is_success
+    assert development_statuses() == {first["id"]: "draft"}
     saved = current(first)
     code = saved["stages"]["development"]["artifact"]["files"]["app.py"]
     assert all(item_id in code for item_id in linked)
@@ -650,11 +655,14 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
     assert (bench.run_artifact(project, run, "code") / "stories" / first["id"] / "app.py").is_file()
 
     approve_story(second)
+    assert development_statuses() == {first["id"]: "draft", second["id"]: "not_started"}
     assert current(first)["revision"] == saved["revision"]
     assert current(first)["stages"]["development"] == saved["stages"]["development"]
     assert "development" not in current(second)["stages"]
     assert action("development", "generate", second).is_success
-    for stage, name in (("development", "approve"), ("review", "generate"), ("review", "approve"), ("tests", "generate")):
+    assert action("development", "approve", first).is_success
+    assert development_statuses() == {first["id"]: "approved", second["id"]: "draft"}
+    for stage, name in (("review", "generate"), ("review", "approve"), ("tests", "generate")):
         response = action(stage, name, first)
         assert response.is_success, response.text
     tests = current(first)["stages"]["tests"]["traceability"]
@@ -669,10 +677,15 @@ def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
                             json={"mode": "mock", "revision": current(first)["revision"]})
     assert published.is_success and published.json()["publications"][0]["draft"]
     assert not current(second)["publications"]
+    assert action("development", "reject", second).is_success
+    assert development_statuses() == {first["id"]: "approved", second["id"]: "rejected"}
     assert action("development", "generate", second).is_success
     assert current(first)["stages"]["tests"]["status"] == "approved"
 
-    assert action("design", "generate").is_success
+    regenerated = action("design", "generate")
+    assert regenerated.is_success
+    assert development_statuses(regenerated.json()) == {first["id"]: "not_started", second["id"]: "not_started"}
+    assert development_statuses() == development_statuses(regenerated.json())
     assert "development" not in current(first)["stages"]
     assert current(first)["assignee"] == "Asha"
 
@@ -722,6 +735,10 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
             requirements = json.loads(prompt.split("INPUT_JSON:\n", 1)[1].split("\n\nInvalid response:", 1)[0])["requirements"]
             design = mock_design(requirements)
             design.update(architecture="Implement account rules", file_plan=file_plan)
+            diagram = design["diagrams"][0]
+            for node in diagram["nodes"]:
+                node["level"] = 0  # Former responses could provide the same level for connected nodes.
+            diagram["edges"].append({"source": "Requirement_Records", "target": "APP.PY", "label": "Lookup result"})
             if design_requests == 1:
                 design["coverage"].pop()
             return json.dumps(design)
@@ -755,6 +772,9 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
     assert "acceptance_criteria" in context["stories"][0] and context["requirements"]
     assert context["upstream_artifacts"]["design"]["file_plan"] == file_plan
     assert design_requests == 2
+    diagram = result["stages"]["design"]["artifact"]["diagrams"][0]
+    assert diagram["edges"][-1] == {"source": "2", "target": "1", "label": "Lookup result"}
+    assert not any("level" in node for node in diagram["nodes"])
     assert len(context["upstream_artifacts"]["design"]["coverage"]) == len(state["run"]["requirements"])
     assert "diagrams" not in context["upstream_artifacts"]["design"]
     assert "repository" not in context

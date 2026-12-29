@@ -1,4 +1,5 @@
 """Structured technical design and validation for the delivery workflow."""
+import re
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -33,7 +34,13 @@ class RequirementDesign(ValidatedModel):
 class DiagramNode(ValidatedModel):
     id: Text = Field(max_length=24)
     label: Text = Field(max_length=72)
-    level: int = Field(ge=0, le=6)
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_saved_layout(cls, value):
+        if isinstance(value, dict) and "level" in value:
+            return {key: field for key, field in value.items() if key != "level"}
+        return value
 
 
 class DiagramEdge(ValidatedModel):
@@ -51,14 +58,31 @@ class DesignDiagram(ValidatedModel):
     @model_validator(mode="after")
     def validate_connections(self):
         nodes = {node.id: node for node in self.nodes}
+        if len(nodes) != len(self.nodes):
+            raise ValueError("Diagram node IDs must be unique")
+
+        def normalized(name):
+            return re.sub(r"[\W_]+", " ", name.casefold()).strip()
+
+        references: dict[str, set[str]] = {}
+        for node in self.nodes:
+            for name in (node.id, node.label):
+                references.setdefault(normalized(name), set()).add(node.id)
+
+        def resolve(reference):
+            if reference in nodes:
+                return reference
+            matches = references.get(normalized(reference), set())
+            if len(matches) != 1:
+                raise ValueError(f"Diagram connection {reference!r} must identify one existing node by its ID")
+            return next(iter(matches))
+
+        for edge in self.edges:
+            edge.source = resolve(edge.source)
+            edge.target = resolve(edge.target)
         endpoints = {(edge.source, edge.target) for edge in self.edges}
-        if len(nodes) != len(self.nodes) or len(endpoints) != len(self.edges):
-            raise ValueError("Diagram node IDs and connections must be unique")
-        if any(source not in nodes or target not in nodes or nodes[source].level >= nodes[target].level
-               for source, target in endpoints):
-            raise ValueError("A diagram connection must go from an existing node to a higher-numbered level")
-        if any(sum(node.level == level for node in self.nodes) > 3 for level in {node.level for node in self.nodes}):
-            raise ValueError("Use at most three nodes per diagram level")
+        if len(endpoints) != len(self.edges):
+            raise ValueError("Diagram connections must be unique")
         reached = {self.nodes[0].id}
         for _ in range(len(nodes) - 1):
             reached |= {node for edge in endpoints if reached.intersection(edge) for node in edge}
@@ -90,7 +114,7 @@ def validate_coverage(design: DetailedDesign, requirements):
 def mock_design(requirements):
     def diagram(kind, title, *labels):
         return {"kind": kind, "title": title,
-                "nodes": [{"id": str(i), "label": label, "level": i} for i, label in enumerate(labels)],
+                "nodes": [{"id": str(i), "label": label} for i, label in enumerate(labels)],
                 "edges": [{"source": str(i), "target": str(i + 1), "label": ""} for i in range(len(labels) - 1)]}
 
     return {

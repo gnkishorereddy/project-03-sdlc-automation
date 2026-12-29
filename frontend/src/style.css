@@ -427,6 +427,25 @@ header {
   white-space: pre-wrap;
 }
 
+.assignee-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.assignee-form label {
+  flex: 0 1 240px;
+  min-width: 0;
+  margin: 0;
+}
+
+.assignee-form input,
+.assignee-form button {
+  height: 40px;
+}
+
 .activity-list {
   margin: 0;
   padding: 0;

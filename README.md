@@ -105,6 +105,7 @@ Upgrading from the older in-memory key requires one fresh sign-in.
    diagram to preview it and select **Download PNG**. Mock mode provides simulated diagrams and a
    simulated design. Regenerate older designs to produce structured details and diagrams.
 3. Approve the shared design once. Choose an approved story and optionally record its assignee.
+   The story picker shows whether development is pending, awaiting approval, approved, or rejected.
    Generate **Development** for that story. The Developer Agent uses its linked requirements,
    acceptance criteria and applicable files from the shared design. The supported
    structure is Python 3.11, standard-library code, an `app.py` entry point with `main()`

@@ -10,10 +10,18 @@ const deliveryStages = [
   ["tests", "Test automation"],
 ] as const;
 type Stage = typeof deliveryStages[number][0];
+const developmentLabels = {
+  not_started: "Development not started",
+  draft: "Code generated · Awaiting approval",
+  approved: "Development approved",
+  rejected: "Development rejected",
+  blocked: "Development on hold",
+};
+type DevelopmentStatus = keyof typeof developmentLabels;
 type Diagram = {
   kind: string;
   title: string;
-  nodes: { id: string; label: string; level: number }[];
+  nodes: { id: string; label: string }[];
   edges: { source: string; target: string; label: string }[];
 };
 const designSections = [
@@ -28,7 +36,7 @@ type Entry = {
     diagrams?: Diagram[] };
   mode: string;
   origin?: string;
-  status: string;
+  status: "draft" | "approved" | "rejected";
   diffs?: Record<string, string>;
   traceability?: { criterion_id: string; requirement_ids: string[]; scenario: string; test: string }[];
   result?: { status: string; output: string; passed: boolean; unreported_tests?: string[];
@@ -39,7 +47,7 @@ type Workflow = {
   story_id?: string;
   story_title?: string;
   assignee?: string | null;
-  approved_stories?: { id: string; title: string; acceptance_criteria: string[] }[];
+  approved_stories?: { id: string; title: string; acceptance_criteria: string[]; development_status?: DevelopmentStatus }[];
   blockers: string[];
   design_scope?: { documents: string[]; requirements: { ref: string; text: string }[]; warning: string | null };
   stages: Partial<Record<Stage, Entry>>;
@@ -65,6 +73,23 @@ function wrapText(value: string, maxChars: number, maxLines = 2) {
   return lines;
 }
 
+function diagramRows(view: Diagram) {
+  let pending = view.nodes;
+  const rows: Diagram["nodes"][] = [];
+  while (pending.length) {
+    const remaining = new Set(pending.map((node) => node.id));
+    const waiting = new Set(view.edges.filter((edge) => edge.source !== edge.target && remaining.has(edge.source))
+      .map((edge) => edge.target));
+    const ready = pending.filter((node) => !waiting.has(node.id));
+    // In a cycle, start at the first remaining node and draw the feedback edges separately.
+    const row = ready.length ? ready.slice(0, 3) : pending.slice(0, 1);
+    const placed = new Set(row.map((node) => node.id));
+    rows.push(row);
+    pending = pending.filter((node) => !placed.has(node.id));
+  }
+  return rows;
+}
+
 function ArchitectureDiagram({ view, runId }: { view: Diagram; runId: string }) {
   const svgRef = useRef<SVGSVGElement>(null);
   const arrowId = useId();
@@ -73,14 +98,11 @@ function ArchitectureDiagram({ view, runId }: { view: Diagram; runId: string }) 
   const width = 960;
   const nodeWidth = 218;
   const nodeHeight = 70;
-  const levels = [...new Set(view.nodes.map((node) => node.level))].sort((a, b) => a - b);
-  const height = 188 + (levels.length - 1) * 145;
-  const positions = new Map(levels.flatMap((level, row) => {
-    const nodes = view.nodes.filter((node) => node.level === level);
-    return nodes.map((node, index) => [node.id, {
-      x: width / 2 + (index - (nodes.length - 1) / 2) * 284, y: 86 + row * 145, row,
-    }] as const);
-  }));
+  const rows = diagramRows(view);
+  const height = 188 + (rows.length - 1) * 145;
+  const positions = new Map(rows.flatMap((nodes, row) => nodes.map((node, index) => [node.id, {
+    x: width / 2 + (index - (nodes.length - 1) / 2) * 284, y: 86 + row * 145, row,
+  }] as const)));
 
   async function downloadPng() {
     setDownloading(true);
@@ -130,16 +152,24 @@ function ArchitectureDiagram({ view, runId }: { view: Diagram; runId: string }) 
           const from = positions.get(edge.source);
           const to = positions.get(edge.target);
           if (!from || !to) return null;
-          const y = from.y + nodeHeight;
-          const mid = (y + to.y) / 2;
+          const forward = from.row < to.row;
+          const direction = forward ? 1 : -1;
+          const startY = from.y + (forward ? nodeHeight : 0);
+          const endY = to.y + (forward ? -3 : nodeHeight + 3);
+          const mid = (startY + endY) / 2;
           const adjacent = to.row === from.row + 1;
-          const rail = (from.x + to.x) / 2 < width / 2 ? 34 : width - 34;
-          const line = adjacent ? `M${from.x},${y} C${from.x},${mid} ${to.x},${mid} ${to.x},${to.y - 3}`
-            : `M${from.x},${y} v18 H${rail} V${to.y - 18} H${to.x} V${to.y - 3}`;
-          return <g key={`${edge.source}-${edge.target}`}>
+          const loop = edge.source === edge.target;
+          const right = from.x + nodeWidth / 2;
+          const leftRail = (from.x + to.x) / 2 < width / 2;
+          const rail = leftRail ? 34 : width - 34;
+          const line = loop ? `M${right},${from.y + 19} h28 v32 h-25`
+            : adjacent ? `M${from.x},${startY} C${from.x},${mid} ${to.x},${mid} ${to.x},${endY}`
+              : `M${from.x},${startY} v${direction * 18} H${rail} V${endY - direction * 15} H${to.x} V${endY}`;
+          return <g key={JSON.stringify([edge.source, edge.target])}>
             <path d={line} fill="none" stroke="#8fc6ff" strokeWidth="1.8" markerEnd={`url(#${arrowId})`} />
-            {edge.label && <text x={adjacent ? (from.x + to.x) / 2 : rail === 34 ? 96 : width - 96}
-              y={adjacent ? mid - 8 : y + 12} textAnchor="middle" fontSize="12" fill="#b9d9f9"
+            {edge.label && <text x={loop ? right : adjacent ? (from.x + to.x) / 2 : rail + (leftRail ? 8 : -8)}
+              y={loop ? from.y - 8 : adjacent ? mid - 8 : startY + direction * 18 - 5}
+              textAnchor={adjacent || loop ? "middle" : leftRail ? "start" : "end"} fontSize="12" fill="#b9d9f9"
               stroke="#101820" strokeWidth="4" paintOrder="stroke">{edge.label}</text>}
           </g>;
         })}
@@ -169,9 +199,9 @@ function TechnicalDesign({ artifact, scope, runId }: { artifact: Entry["artifact
   const modules = files.filter((file) => file !== entryPoint);
   const legacyView: Diagram = {
     kind: "module-plan", title: "Saved module plan",
-    nodes: [{ id: "entry", label: entryPoint?.path ?? "Application", level: 0 },
-      ...(modules.length ? modules.map((file, i) => ({ id: file.path, label: file.path, level: 1 + Math.floor(i / 3) }))
-        : [{ id: "module", label: "Application logic", level: 1 }])],
+    nodes: [{ id: "entry", label: entryPoint?.path ?? "Application" },
+      ...(modules.length ? modules.map((file) => ({ id: file.path, label: file.path }))
+        : [{ id: "module", label: "Application logic" }])],
     edges: modules.length ? modules.map((file) => ({ source: "entry", target: file.path, label: "" }))
       : [{ source: "entry", target: "module", label: "" }],
   };
@@ -247,6 +277,10 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
   const storyQuery = selected ? `?story_id=${encodeURIComponent(selected.id)}` : "";
   const lane = usePanel<Workflow>(api, selected ? path + storyQuery : null, project.data?.revision);
   const story = lane.data?.story_id === selected?.id ? lane.data : null;
+  const development = story?.stages.development;
+  const selectedStatus = story
+    ? development && story.blockers.length ? "blocked" : development?.status ?? "not_started"
+    : selected?.development_status;
   const busy = project.busy || lane.busy;
   const [mode, setMode] = useState("mock");
   const [editing, setEditing] = useState<Stage | null>(null);
@@ -262,6 +296,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     const destination = stage === "design" ? path : path + storyQuery;
     if (data && await panel.submit(destination, "POST", { stage, action, revision: data.revision, artifact })) {
       setEditing(null);
+      if (stage === "development") await project.submit(path, "GET");
     }
   }
 
@@ -291,15 +326,25 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
         setDownloadError("");
       }}>
         <option value="">Select an approved story</option>
-        {stories.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        {stories.map((item) => {
+          const status = item.id === selected?.id ? selectedStatus : item.development_status;
+          return <option key={item.id} value={item.id}>
+            {item.title}{status && ` — ${developmentLabels[status]}`}
+          </option>;
+        })}
       </select>
     </label> : <p>Approve a story in Stories &amp; Tasks to develop it here.</p>}
     {selected && <>
+      {selectedStatus && <p aria-live="polite">
+        <span className={`badge ${selectedStatus === "not_started" ? "" : `status-${selectedStatus}`}`}>
+          {developmentLabels[selectedStatus]}
+        </span>
+      </p>}
       <details>
         <summary>{selected.title} · Acceptance criteria</summary>
         <ol>{selected.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol>
       </details>
-      {story && <form key={`${selected.id}:${story.assignee ?? ""}`} className="knowledge-buttons" onSubmit={(event) => {
+      {story && <form key={`${selected.id}:${story.assignee ?? ""}`} className="assignee-form" onSubmit={(event) => {
         event.preventDefault();
         const assignee = String(new FormData(event.currentTarget).get("assignee") ?? "").trim();
         void lane.submit(path + "/assignment" + storyQuery, "PUT", { assignee: assignee || null, revision: story.revision });
