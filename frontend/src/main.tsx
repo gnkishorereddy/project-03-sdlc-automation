@@ -49,7 +49,7 @@ type State = {
   requirements_only?: boolean;
   tasks?: Task[];
   extraction?: { analysis_performed: boolean };
-  approvals: Record<string, { action: string }>;
+  approvals: Record<string, { action: string; version: number }>;
   versions: Record<string, number>;
   history: unknown[];
   publications: Record<string, unknown>[];
@@ -117,7 +117,21 @@ const artifactTab: Partial<Record<Tab, ArtifactKind>> = {
 };
 
 function artifactStatus(snapshot: State, kind: ArtifactKind, id: string) {
-  return snapshot.approvals[kind + ":" + id]?.action || "draft";
+  const key = `${kind}:${id}`;
+  const approval = snapshot.approvals[key];
+  return approval && approval.version === snapshot.versions[key] ? approval.action : "draft";
+}
+
+function taskDefaults(requirements: Artifact[], numbers: Map<string, number>) {
+  const texts = requirements.map(({ text }) => String(text).trim());
+  const action = texts[0].replace(/^(?:the|this)\s+[^.!?]{1,60}?\s+(?:must|shall|should)\s+/i, "").replace(/\.$/, "") || texts[0];
+  const extra = texts.length - 1;
+  const suffix = extra ? ` (+${extra} related ${extra === 1 ? "requirement" : "requirements"})` : "";
+  const title = (action.charAt(0).toUpperCase() + action.slice(1)).slice(0, 100).trimEnd() + suffix;
+  const description = requirements.map(({ id }, index) =>
+    `- Requirement ${numbers.get(id)} — ${texts[index]}`,
+  ).join("\n\n");
+  return { title, description: description.length > 4000 ? description.slice(0, 3999).trimEnd() + "…" : description };
 }
 
 const isActive = (job: Job) => job.status === "queued" || job.status === "running";
@@ -139,6 +153,9 @@ async function api<T>(
       detail = (JSON.parse(text) as { detail?: unknown }).detail ?? text;
     } catch {
       // Keep plain-text API errors readable.
+    }
+    if (response.status === 404 && detail === "Not Found" && method === "POST") {
+      throw Error("This action is unavailable on the running backend. Restart the backend and refresh this page.");
     }
     throw Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
@@ -290,7 +307,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [impact, setImpact] = useState<{ extraction_stale?: boolean; requirement_ids?: string[] } | null>(null),
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
-  const [addingTask, setAddingTask] = useState(false);
+  const [taskDraft, setTaskDraft] = useState<{ title: string; description: string } | null>(null);
+  const addingTask = taskDraft !== null;
   const context = useRef({ project: "", run: "" });
   const snapshotRequest = useRef(0);
   const settingsDirty = useRef(false);
@@ -311,11 +329,12 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const requirementNumbers = new Map(requirements.map(({ id }, index) => [id, index + 1]));
   const uncoveredRequirements = requirements.filter((requirement) => uncoveredIds.has(requirement.id));
   const staleRequirementIds = new Set(impact?.requirement_ids);
-  const selectedRequirements = pickedRequirements.filter((id) =>
-    requirementNumbers.has(id) && !staleRequirementIds.has(id)
-    && state?.approvals[`requirements:${id}`]?.action !== "rejected");
+  const selectedItems = requirements.filter(({ id }) => pickedRequirements.includes(id)
+    && !staleRequirementIds.has(id) && state && artifactStatus(state, "requirements", id) === "approved");
+  const selectedRequirements = selectedItems.map(({ id }) => id);
   const tasks = state?.tasks ?? [];
   const canCreateWork = !busy && !workflowJobActive && !extractionStale && !editing && selectedRequirements.length > 0;
+  const taskSelectionChanged = addingTask && selectedItems.length !== pickedRequirements.length;
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
@@ -323,7 +342,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   useEffect(() => { localStorage.setItem("sdlc-tab", tab); }, [tab]);
   useEffect(() => {
     setPickedRequirements([]);
-    setAddingTask(false);
+    setTaskDraft(null);
   }, [runBase]);
   useEffect(() => {
     if (!ingestionActive) return;
@@ -862,22 +881,30 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 <div className="row">
                   <strong>{selectedRequirements.length
                     ? `${selectedRequirements.length} selected`
-                    : "Select requirements that belong together"}</strong>
+                    : "Approve and select requirements that belong together"}</strong>
                   <div className="knowledge-buttons">
-                    <button type="button" className="primary" disabled={!canCreateWork}
+                    <button type="button" className="primary" disabled={!canCreateWork || addingTask}
                       onClick={() => submitJob(runBase + "/stories/jobs", {
                         revision: state.revision, requirement_ids: selectedRequirements,
                       }, () => {
                         setPickedRequirements([]);
-                        setAddingTask(false);
                         setTab("Stories");
                       })}>Draft one story</button>
-                    <button type="button" disabled={!canCreateWork}
-                      onClick={() => setAddingTask((open) => !open)}>{addingTask ? "Cancel task" : "Add task"}</button>
+                    <button type="button" disabled={addingTask ? busy : !canCreateWork}
+                      onClick={() => {
+                        if (addingTask) {
+                          setTaskDraft(null);
+                        } else {
+                          setPickedRequirements(selectedRequirements);
+                          setTaskDraft(taskDefaults(selectedItems, requirementNumbers));
+                        }
+                      }}>{addingTask ? "Cancel task" : "Add task"}</button>
                   </div>
                 </div>
-                {addingTask && <form onSubmit={(event) => {
+                {taskSelectionChanged && <p role="status">A selected requirement needs approval. Cancel this draft to change your selection.</p>}
+                {taskDraft && <form onSubmit={(event) => {
                   event.preventDefault();
+                  if (!canCreateWork || taskSelectionChanged) return;
                   const form = new FormData(event.currentTarget);
                   void action(async () => {
                     await api(runBase + "/tasks", "POST", {
@@ -885,13 +912,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       title: form.get("title"), description: form.get("description"),
                     });
                     setPickedRequirements([]);
-                    setAddingTask(false);
+                    setTaskDraft(null);
                     setTab("Stories");
                   });
                 }}>
-                  <label>Task title<input name="title" required maxLength={200} /></label>
-                  <label>What needs to be done?<textarea name="description" required maxLength={4000} /></label>
-                  <button type="submit" className="primary" disabled={!canCreateWork}>Save task</button>
+                  <label>Task title<input name="title" defaultValue={taskDraft.title} required maxLength={200} /></label>
+                  <label>What needs to be done?<textarea name="description" defaultValue={taskDraft.description} rows={5} required maxLength={4000} /></label>
+                  <button type="submit" className="primary" disabled={!canCreateWork || taskSelectionChanged}>Save task</button>
                 </form>}
               </section>
             )}
@@ -969,12 +996,12 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       <div className="actions">
                         {kind === "requirements" && <label className="knowledge-checkbox">
                           <input type="checkbox" checked={selectedRequirements.includes(a.id)}
-                            disabled={busy || workflowJobActive || extractionStale || staleRequirementIds.has(a.id) || status === "rejected"}
+                            disabled={busy || workflowJobActive || addingTask || extractionStale || staleRequirementIds.has(a.id) || status !== "approved"}
                             onChange={(event) => {
                               const selected = event.currentTarget.checked;
                               setPickedRequirements((ids) => selected ? [...ids, a.id] : ids.filter((id) => id !== a.id));
                             }} />
-                          Select for story or task
+                          {status === "approved" ? "Select for story or task" : "Approve to select"}
                         </label>}
                         <button
                           onClick={() => {
@@ -1107,7 +1134,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 {tasks.map((task) => (
                   <article key={task.id}>
                     <h3>{task.title}</h3>
-                    <p>{task.description}</p>
+                    <p className="task-description">{task.description}</p>
                     <small>{task.requirement_ids.map((id) => requirementNumbers.get(id))
                       .filter((number) => number != null).map((number) => `Requirement ${number}`).join(" · ")}</small>
                   </article>

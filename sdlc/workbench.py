@@ -326,8 +326,8 @@ class Workbench:
             self._saved_extraction(project, state)
         if selected.intersection(self.impact(project, state)["requirement_ids"]):
             raise ValueError("The selected requirements have changed sources. Extract them again first.")
-        if any(state["approvals"].get(f"requirements:{rid}", {}).get("action") == "rejected" for rid in ids):
-            raise ValueError("Review rejected requirements before creating work from them.")
+        if not all(self._is_approved(state, "requirements", rid) for rid in ids):
+            raise ValueError("Approve every selected requirement first.")
         return requirements
 
     def _checked_run(self, project, run_id, revision):
@@ -401,11 +401,9 @@ class Workbench:
             story = next((item for item in run.stories if item.id == story_id), None)
             if story is None:
                 raise FileNotFoundError("Story not found.")
+            if not self._is_approved(state, "stories", story.id):
+                raise ValueError("Approve the story before generating tests.")
             requirements = self._selected_requirements(project, state, story.requirement_ids)
-            if not self._is_approved(state, "stories", story.id) or not all(
-                self._is_approved(state, "requirements", item.id) for item in requirements
-            ):
-                raise ValueError("Approve the story and its linked requirements before generating tests.")
             if any(case.story_id == story_id for case in run.test_cases):
                 raise ValueError("This story already has test cases.")
             return state, run, story, requirements

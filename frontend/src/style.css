@@ -428,6 +428,10 @@ header {
   flex-wrap: wrap;
 }
 
+.task-description {
+  white-space: pre-wrap;
+}
+
 button.primary {
   border-color: var(--accent-strong);
   background: var(--accent-soft);

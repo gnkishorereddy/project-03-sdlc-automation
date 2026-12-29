@@ -36,20 +36,37 @@ FR-3: The system must archive invoices after approval.
     requirements = initial["run"]["requirements"]
     selected = [item["id"] for item in requirements[:2]]
     assert len(requirements) == 3
+    revision = initial["revision"]
+    selection = {"revision": revision, "requirement_ids": selected}
+    task_request = {**selection, "title": "Validate incoming invoices",
+                    "description": "Check invoice numbers and flag duplicates."}
     for invalid in ([selected[0], selected[0]], ["unknown"]):
-        assert client.post(path + "/stories/jobs", json={"revision": 1, "requirement_ids": invalid}).status_code == 409
+        assert client.post(path + "/stories/jobs", json={**selection, "requirement_ids": invalid}).status_code == 409
 
-    task = client.post(path + "/tasks", json={
-        "revision": 1, "requirement_ids": [requirements[2]["id"]],
-        "title": "Set up archived invoice storage", "description": "Create the archive directory.",
-    })
+    def decide(requirement, decision):
+        response = client.post(path + "/decisions", json={
+            "revision": revision, "kind": "requirements", "artifact_id": requirement,
+            "decision": decision, "actor": "Teacher",
+        })
+        assert response.is_success, response.text
+
+    for approved_first in (False, True):
+        if approved_first:
+            decide(selected[0], "approved")
+        for endpoint, body in (("/stories/jobs", selection), ("/tasks", task_request)):
+            response = client.post(path + endpoint, json=body)
+            assert response.status_code == 409, response.text
+            assert "Approve every selected requirement" in response.json()["detail"]
+
+    decide(selected[1], "rejected")
+    assert client.post(path + "/tasks", json=task_request).status_code == 409
+    decide(selected[1], "approved")
+    task = client.post(path + "/tasks", json=task_request)
     assert task.status_code == 201, task.text
-    assert task.json()["tasks"][0]["requirement_ids"] == [requirements[2]["id"]]
+    assert task.json()["tasks"][0]["requirement_ids"] == selected
     assert task.json()["run"]["stories"] == task.json()["run"]["test_cases"] == []
 
-    response = client.post(path + "/stories/jobs", json={
-        "revision": task.json()["revision"], "requirement_ids": selected,
-    })
+    response = client.post(path + "/stories/jobs", json=selection)
     assert response.status_code == 202, response.text
     generated = wait_for_job(client, project, response.json()["id"])
     assert generated["status"] == "completed", generated
@@ -63,12 +80,6 @@ FR-3: The system must archive invoices after approval.
     test_path = path + f"/stories/{story['id']}/tests/jobs"
     assert client.post(test_path, json={"revision": revision}).status_code == 409
 
-    for requirement in selected:
-        response = client.post(path + "/decisions", json={
-            "revision": revision, "kind": "requirements", "artifact_id": requirement,
-            "decision": "approved", "actor": "Teacher",
-        })
-        assert response.is_success, response.text
     approval = client.post(path + "/decisions", json={
         "revision": revision, "kind": "stories", "artifact_id": story["id"],
         "decision": "approved", "actor": "Teacher",
