@@ -94,41 +94,46 @@ Upgrading from the older in-memory key requires one fresh sign-in.
 
 ### Greenfield delivery and incidents
 
-1. Upload a BRD or PRD, generate a workflow snapshot, then approve its
-   requirements and stories in that order under **Approvals**. Acceptance criteria belong to the stories.
-2. In **Delivery**, generate and approve **Technical design** from a full-document extraction. Leave
+1. Upload a BRD or PRD and extract the requirements. To prepare a story for delivery, approve
+   the linked requirements and then draft and approve the story. Other requirements can stay in draft.
+2. In **Delivery**, generate **Technical design** from a full-document extraction. Leave
    the Requirements query blank for the BRD/PRD selection you want to design. The technical design
    covers interfaces, data and storage, business rules, errors and operations, and a verification plan.
-   Every approved requirement must map to an implementation approach and files in the Python plan,
+   Design generation can start before requirements or stories are approved. Every extracted requirement
+   maps to an implementation approach and files in the Python plan,
    including requirements without a story. Expand each architecture, workflow or additional design
    diagram to preview it and select **Download PNG**. Mock mode provides simulated diagrams and a
    simulated design. Regenerate older designs to produce structured details and diagrams.
-3. Generate **Development**. The Developer Agent implements the plan from scratch. The supported
+3. Approve the shared design once. Choose an approved story and optionally record its assignee.
+   Generate **Development** for that story. The Developer Agent uses its linked requirements,
+   acceptance criteria and applicable files from the shared design. The supported
    structure is Python 3.11, standard-library code, an `app.py` entry point with `main()`
    and a `raise SystemExit(main())` guard, and up to seven
    optional flat modules named in the approved plan. Edit, reject or regenerate files before approving.
-   Preview source and new-file diffs in Delivery. Workflow state stays under `engineering/`.
-   The workbench writes readable Python copies in the run's `code/` directory.
-   Use **Download generated code (ZIP)** in Delivery to get the current source and any generated tests.
+   Preview source and new-file diffs in Delivery. Story stages are saved separately under `delivery.stories/`.
+   The workbench writes readable Python copies under the run's `code/stories/<story-id>/` directory.
+   Use **Download story code (ZIP)** to get the selected story's source and generated tests.
    To work on your own copy, extract the ZIP into a separate folder.
 4. Generate and approve **Code review**. With a live provider the review checks the generated
    application against the approved architecture, requirements and criteria.
 5. Generate **Test automation**, inspect the unittest scripts and traceability, and run the tests.
    Successful execution and human approval are both required. Editing, regenerating or rejecting
-   an earlier stage invalidates later stages. Requirements and story edits also invalidate the delivery.
+   an earlier stage invalidates later stages for that story. Changing the shared design invalidates
+   dependent story work. Approving another story preserves the existing story's stages.
    If the tests fail, inspect the logs. Regenerate tests to include the previous failure in the
    agent's context, or revise Development if the application needs a fix.
-6. Choose **Mock** or **Real GitHub**, then create a draft PR. Mock mode persists branches,
+6. Choose **Mock** or **Real GitHub**, then create a draft PR for the selected story. The team can
+   review and integrate the story bundles separately. Mock mode persists branches,
    commits and draft PR records with simulated checks under the project's `github/` directory.
    Real mode uses the existing GitHub REST integration and uploads reviewed files into
-   `generated/<bundle-id>/`. Identical files for a project reuse their publication in the same
+   `generated/<bundle-id>/`. Identical files for the same story reuse their publication in the same
    destination. Both modes create draft PRs. Merging is a separate action outside this app.
 
 Mock generation and mock GitHub work without API credentials. Mock generation creates a clearly
 labeled simulation that displays the uploaded BRD's approved requirement records. Its smoke tests
 demonstrate the workflow and traceability. Use OpenAI or Anthropic to generate domain behavior.
 Older sample-based delivery stages are archived when first opened. Regenerate Technical design
-from the existing approved requirements and stories to continue the greenfield workflow.
+from the full requirement extraction to continue the greenfield workflow.
 For real GitHub set `GITHUB_REPOSITORY` (owner/repo) and `GITHUB_BASE_BRANCH` in `sdlc/config.py`.
 Set `GITHUB_TOKEN` in `.env` with Contents and Pull requests write access to that repository.
 The classroom app shares projects among signed-in users. Enable real publishing only in a trusted

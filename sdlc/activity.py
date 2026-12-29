@@ -104,11 +104,16 @@ def timeline(bench, project):
                                 at=publication.get("time"), item=publication.get("external_id") or publication.get("artifact_id"),
                                 detail=publication.get("mode"), status=status))
         delivery = bench.run_artifact(project, run_id, "delivery.json")
-        if delivery.exists():
-            for index, event in enumerate(bench.read(delivery).get("history", [])):
+        for path in (delivery, *delivery.with_suffix(".stories").glob("*.json")):
+            if not path.exists():
+                continue
+            workflow = bench.read(safe_path(path))
+            for index, event in enumerate(workflow.get("history", [])):
                 name = event["action"].replace("_", " ")
                 stage = event.get("stage", "").replace("_", " ")
                 title = "GitHub draft PR created" if name == "publish" else f"Delivery: {name}"
-                entries.append(dict(id=f"{run_id}:delivery:{index}", title=title, at=event.get("at"),
-                                    item=stage, actor=event.get("actor")))
+                item = " · ".join(filter(None, (workflow.get("story_title"), stage)))
+                detail = (event.get("assignee") or "Assignee cleared") if name == "assign" else None
+                entries.append(dict(id=f"{run_id}:delivery:{workflow.get('story_id', 'project')}:{index}",
+                                    title=title, at=event.get("at"), item=item, actor=event.get("actor"), detail=detail))
     return sorted(entries, key=lambda entry: entry.get("at") or 0, reverse=True)

@@ -13,7 +13,7 @@ from pydantic import Field
 from .agents.base import LLMResponseError
 from .auth import require_user
 from . import activity, delivery, engineering
-from .engineering import GitHubRequest, StageRequest
+from .engineering import GitHubRequest, StageRequest, StoryAssignment
 from .integrations.factory import IntegrationConfigError
 from .integrations.base import to_csv
 from .models import RequirementAnalysisReport, RunResult, TaskContent, Text, ValidatedModel
@@ -380,27 +380,32 @@ def feedback(project: str, req: FeedbackReq, user=Depends(require_user)):
 
 
 @router.get("/{project}/runs/{run}/delivery")
-def get_delivery(project: str, run: str):
-    return invoke(lambda: engineering.get(service(), project, run))
+def get_delivery(project: str, run: str, story_id: str | None = None):
+    return invoke(lambda: engineering.get(service(), project, run, story_id))
 
 
 @router.get("/{project}/runs/{run}/delivery/code.zip", response_class=Response)
-def download_delivery_code(project: str, run: str):
-    content = invoke(lambda: engineering.code_zip(service(), project, run))
+def download_delivery_code(project: str, run: str, story_id: str | None = None):
+    content = invoke(lambda: engineering.code_zip(service(), project, run, story_id))
     return Response(content, media_type="application/zip", headers={
-        "Content-Disposition": f'attachment; filename="generated-code-{run}.zip"',
+        "Content-Disposition": f'attachment; filename="generated-code-{story_id or run}.zip"',
         "Cache-Control": "no-store",
     })
 
 
 @router.post("/{project}/runs/{run}/delivery")
-def update_delivery(project: str, run: str, req: StageRequest, user=Depends(require_user)):
-    return invoke(lambda: engineering.operate(service(), project, run, req, user["sub"]))
+def update_delivery(project: str, run: str, req: StageRequest, story_id: str | None = None, user=Depends(require_user)):
+    return invoke(lambda: engineering.operate(service(), project, run, req, user["sub"], story_id))
+
+
+@router.put("/{project}/runs/{run}/delivery/assignment")
+def assign_story(project: str, run: str, story_id: str, req: StoryAssignment, user=Depends(require_user)):
+    return invoke(lambda: engineering.assign(service(), project, run, story_id, req, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/delivery/pull-request")
-def publish_delivery(project: str, run: str, req: GitHubRequest, user=Depends(require_user)):
-    return invoke(lambda: engineering.publish(service(), project, run, req, user["sub"]))
+def publish_delivery(project: str, run: str, req: GitHubRequest, story_id: str | None = None, user=Depends(require_user)):
+    return invoke(lambda: engineering.publish(service(), project, run, req, user["sub"], story_id))
 
 
 @router.get("/{project}/incidents")

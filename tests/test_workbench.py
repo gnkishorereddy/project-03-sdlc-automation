@@ -475,15 +475,15 @@ def test_delivery_approval_workflow_and_github_modes(bench, monkeypatch):
         req = GitHubRequest(mode=mode, revision=current()["revision"])
         return engineering.publish(value, project, run, req, "Teacher")
 
-    with pytest.raises(ValueError, match="Approve every requirement"):
-        action("design", "generate")
     with pytest.raises(ValueError, match="before approving stories"):
         value.decide(project, run, "stories", state["run"]["stories"][0]["id"],
                      "approved", state["revision"], "Teacher", "")
+    design = action("design", "generate")["stages"]["design"]["artifact"]
+    with pytest.raises(ValueError, match="Approve every requirement"):
+        action("development", "generate")
     approve_all(bench, state)
     with pytest.raises(ValueError, match="design stage"):
         action("development", "generate")
-    design = action("design", "generate")["stages"]["design"]["artifact"]
     assert [row["requirement"] for row in design["coverage"]] == [
         f"R{index}" for index, _ in enumerate(state["run"]["requirements"], 1)
     ]
@@ -567,7 +567,114 @@ def test_delivery_approval_workflow_and_github_modes(bench, monkeypatch):
     assert current()["stages"]["design"]["artifact"]["diagrams"] == design["diagrams"]
     first_id = state["run"]["requirements"][0]["id"]
     value.decide(project, run, "requirements", first_id, "rejected", state["revision"], "Teacher", "Recheck")
-    assert not current()["stages"]
+    assert list(current()["stages"]) == ["design"]
+
+
+def test_technical_design_can_start_from_requirements_without_stories(bench):
+    from sdlc import engineering
+    from sdlc.validation import RequirementRequest
+
+    value, project = bench
+    job = value.extraction_job(project, RequirementRequest(mode="document"))
+    value.futures[job["id"]].result(timeout=10)
+    run = value.runs(project)[0]["run_id"]
+    snapshot = value.state(project, run)
+    assert not snapshot["approvals"] and not snapshot["run"]["stories"]
+    workflow = engineering.get(value, project, run)
+    result = engineering.operate(value, project, run, engineering.StageRequest(
+        stage="design", action="generate", revision=workflow["revision"],
+    ), "Teacher")
+    assert result["stages"]["design"]["status"] == "draft"
+    assert len(result["stages"]["design"]["artifact"]["coverage"]) == len(snapshot["run"]["requirements"])
+
+
+def test_delivery_builds_only_the_selected_approved_story(client, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from sdlc import engineering
+    from sdlc.workbench_api import service
+
+    project = client.post("/projects", json={"name": "Story delivery"}).json()["id"]
+    bench = service()
+    bench.coordinator(project).ingest_file("sample_docs/sample_brd.md")
+    state = bench.generate(project, GenerateRequest(mode="document", max_stories=2))
+    run = state["run"]["run_id"]
+    base = f"/projects/{project}/runs/{run}"
+    path = base + "/delivery"
+    first, second = state["run"]["stories"][:2]
+    linked = set(first["requirement_ids"])
+    assert set(second["requirement_ids"]) - linked
+
+    def current(story=None):
+        response = client.get(path, params={"story_id": story["id"]} if story else None)
+        assert response.is_success, response.text
+        return response.json()
+
+    def action(stage, name, story=None):
+        revision = current(story)["revision"]
+        return client.post(path, params={"story_id": story["id"]} if story else None,
+                           json={"stage": stage, "action": name, "revision": revision})
+
+    def approve_story(story):
+        for kind, item_ids in (("requirements", story["requirement_ids"]), ("stories", [story["id"]])):
+            for item_id in item_ids:
+                response = client.post(base + "/decisions", json={"kind": kind, "artifact_id": item_id,
+                    "decision": "approved", "actor": "Teacher", "revision": state["revision"]})
+                assert response.is_success, response.text
+
+    design = action("design", "generate")
+    assert design.is_success, design.text
+    assert not design.json()["approved_stories"]
+    assert len(design.json()["stages"]["design"]["artifact"]["coverage"]) == len(state["run"]["requirements"])
+    approve_story(first)
+    assert [story["id"] for story in current()["approved_stories"]] == [first["id"]]
+    response = client.post(path, params={"story_id": second["id"]}, json={"stage": "development", "action": "generate", "revision": 0})
+    assert response.status_code == 409 and "approved story" in response.text
+    pending = action("development", "generate", first)
+    assert pending.status_code == 409 and "design stage" in pending.text
+
+    assert action("design", "approve").is_success
+    assignment = client.put(path + "/assignment", params={"story_id": first["id"]},
+                            json={"revision": current(first)["revision"], "assignee": "Asha"})
+    assert assignment.is_success and assignment.json()["assignee"] == "Asha"
+    assert action("development", "generate", first).is_success
+    saved = current(first)
+    code = saved["stages"]["development"]["artifact"]["files"]["app.py"]
+    assert all(item_id in code for item_id in linked)
+    assert all(item["id"] not in code for item in state["run"]["requirements"] if item["id"] not in linked)
+    assert "development" not in current()["stages"]
+    download = client.get(path + "/code.zip", params={"story_id": first["id"]})
+    with ZipFile(BytesIO(download.content)) as archive:
+        assert archive.read("app.py").decode() == code
+    assert (bench.run_artifact(project, run, "code") / "stories" / first["id"] / "app.py").is_file()
+
+    approve_story(second)
+    assert current(first)["revision"] == saved["revision"]
+    assert current(first)["stages"]["development"] == saved["stages"]["development"]
+    assert "development" not in current(second)["stages"]
+    assert action("development", "generate", second).is_success
+    for stage, name in (("development", "approve"), ("review", "generate"), ("review", "approve"), ("tests", "generate")):
+        response = action(stage, name, first)
+        assert response.is_success, response.text
+    tests = current(first)["stages"]["tests"]["traceability"]
+    assert {row["criterion_id"] for row in tests} == set(first["criterion_ids"])
+    monkeypatch.setattr(engineering, "run_tests", lambda files: {
+        "passed": True, "status": "passed", "output": "\n".join(
+            f"{row['test']} (test_app.SimulationTests.{row['test']}) ... ok" for row in tests),
+    })
+    assert action("tests", "execute", first).is_success
+    assert action("tests", "approve", first).is_success
+    published = client.post(path + "/pull-request", params={"story_id": first["id"]},
+                            json={"mode": "mock", "revision": current(first)["revision"]})
+    assert published.is_success and published.json()["publications"][0]["draft"]
+    assert not current(second)["publications"]
+    assert action("development", "generate", second).is_success
+    assert current(first)["stages"]["tests"]["status"] == "approved"
+
+    assert action("design", "generate").is_success
+    assert "development" not in current(first)["stages"]
+    assert current(first)["assignee"] == "Asha"
 
 
 @pytest.mark.parametrize("scope", [{"mode": "query"}, {"filters": {"section": "Limited scope"}}])

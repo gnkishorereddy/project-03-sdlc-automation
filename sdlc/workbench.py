@@ -379,7 +379,6 @@ class Workbench:
                                     self._next_number(run.stories), combine=True)
                 if len(stories) != 1 or set(stories[0].requirement_ids) != set(request.requirement_ids):
                     raise ValueError("Could not draft one story covering the selection. Try a smaller group of related requirements.")
-                state.setdefault("selected_story_ids", []).append(stories[0].id)
                 return self._append_generated(project, state, run, "stories", stories, actor)
 
         with self.project_lock(project):
@@ -747,11 +746,8 @@ class Workbench:
                 if any(artifact_id in ids for ids in (impact["requirement_ids"], impact["story_ids"], impact["test_case_ids"])):
                     raise ValueError("Source changed; regenerate before approving")
                 if kind == "stories":
-                    if artifact_id in state.get("selected_story_ids", []):
-                        required_ids = artifact["requirement_ids"]
-                    else:
-                        required_ids = [item["id"] for item in state["run"]["requirements"]]
-                    if not all(self._is_approved(state, "requirements", rid) for rid in required_ids):
+                    linked = artifact["requirement_ids"]
+                    if not linked or not all(self._is_approved(state, "requirements", rid) for rid in linked):
                         raise ValueError("Approve the linked requirements before approving stories")
             event = dict(action=decision, artifact=key, title=artifact.get("title") or artifact.get("text"),
                          actor=actor, comment=comment, revision=revision,

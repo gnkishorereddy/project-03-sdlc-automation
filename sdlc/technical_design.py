@@ -77,7 +77,7 @@ def validate_coverage(design: DetailedDesign, requirements):
     expected = {item["ref"] for item in requirements}
     linked = {row.requirement for row in design.coverage}
     if linked != expected or len(linked) != len(design.coverage):
-        raise ValueError(f"Map every approved requirement exactly once. Missing: {sorted(expected - linked)}. "
+        raise ValueError(f"Map every extracted requirement exactly once. Missing: {sorted(expected - linked)}. "
                          f"Unknown: {sorted(linked - expected)}.")
     paths = {file.path for file in design.file_plan}
     if any(not paths.issuperset(row.files) or len(set(row.files)) != len(row.files) for row in design.coverage):
@@ -94,21 +94,21 @@ def mock_design(requirements):
                 "edges": [{"source": str(i), "target": str(i + 1), "label": ""} for i in range(len(labels) - 1)]}
 
     return {
-        "architecture": "Classroom simulation. A Python CLI reads approved requirement records and displays the whole "
+        "architecture": "Classroom simulation. A Python CLI reads extracted requirement records and displays the whole "
                         "list or looks one up by ID. A configured live LLM is needed to design the domain behavior.",
         "file_plan": [{"path": "app.py", "purpose": "Runnable classroom simulation and requirement lookup."}],
         "details": {
             "interfaces": "The CLI supports listing requirements and looking up a requirement by ID.",
             "data": "The simulation reads requirement IDs and text from an in-memory lookup table.",
-            "rules": "List all approved requirements or find the record for the requested ID.",
+            "rules": "List requirements in the current increment or find the record for the requested ID.",
             "reliability": "Unknown IDs are reported by the CLI. The simulation uses the Python standard library.",
             "verification": "Check listing, successful lookup and unknown IDs. Domain tests need a live design.",
         },
         "coverage": [{"requirement": item["ref"], "approach": "Include this requirement in the simulated lookup table.",
                       "files": ["app.py"]} for item in requirements],
         "diagrams": [
-            diagram("architecture", "Simulated application architecture", "CLI user", "app.py", "Approved requirements"),
+            diagram("architecture", "Simulated application architecture", "CLI user", "app.py", "Requirement records"),
             diagram("workflow", "Simulated command flow", "List or lookup request", "Resolve the request", "Display result"),
-            diagram("data", "Simulated requirement data flow", "Approved requirement ID and text", "In-memory lookup", "CLI output"),
+            diagram("data", "Simulated requirement data flow", "Requirement ID and text", "In-memory lookup", "CLI output"),
         ],
     }
