@@ -827,10 +827,9 @@ is intentionally disabled with 409: every publish operation must use the project
 - **Documents** uploads PDF, DOCX, Markdown, text or Excel files into the selected project.
   Choose a document type and set scanned-PDF OCR to **Enabled** or **Disabled** for that upload.
   **Disabled** is selected initially. Per-file cards show actual upload/processing stages, elapsed time
-  and errors. Successful cards show the active version, chunks, embedding model/dimensions and
-  vector/BM25 readiness; raw metadata is under **Technical details**. OCR still requires the
-  server-side Tesseract setup.
-  Expand **Document versions** to inspect active and archived versions, chunk counts and hashes.
+  and errors. Successful cards show the document type and when it is ready to search.
+  **Upload history** shows current and previous uploads when a file has been replaced.
+  OCR still requires the server-side Tesseract setup.
   Document search on the same page supports vector, keyword and hybrid retrieval. Expand
   **Source filters** to narrow by document or document type, and **Retrieval options** to
   choose a search method and maximum number of results. Expand individual hits for source metadata.

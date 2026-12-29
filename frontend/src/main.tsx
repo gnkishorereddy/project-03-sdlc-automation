@@ -7,17 +7,6 @@ import { DocumentVersions, Exports, ExtractRequirements, Feedback, RequirementDe
 import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
 type RunSummary = { run_id: string; query: string; created?: number; requirements_only?: boolean };
-type IngestionResult = {
-  document: string;
-  doc_type: string;
-  version: number;
-  chunks: number;
-  embedding_model: string;
-  embedding_dimensions: number;
-  indexing: { vector: string; bm25: string };
-  processing_time_seconds: number;
-  metadata: Record<string, unknown>;
-};
 type Job = {
   id: string;
   kind?: string;
@@ -28,7 +17,6 @@ type Job = {
   run_id?: string;
   document?: string;
   doc_type?: string;
-  result?: IngestionResult;
   events?: { stage: string; status: string; at: number; elapsed_seconds?: number }[];
   failed_stage?: string;
   elapsed_seconds?: number;
@@ -39,7 +27,6 @@ type Job = {
 type DocumentInfo = {
   doc_type?: string;
   version?: number;
-  chunks?: number;
   [key: string]: unknown;
 };
 type Project = {
@@ -174,12 +161,12 @@ async function uploadApi<T>(path: string, body: FormData): Promise<T> {
 
 const ingestionStages = [
   ["uploading", "Uploading document"],
-  ["parsing", "Parsing document"],
-  ["chunking", "Creating chunks"],
-  ["embedding_generation", "Generating embeddings"],
-  ["vector_indexing", "Updating vector index"],
-  ["bm25_indexing", "Updating BM25 index"],
-  ["completed", "Ready for retrieval"],
+  ["parsing", "Reading document"],
+  ["chunking", "Splitting into passages"],
+  ["embedding_generation", "Analyzing passages"],
+  ["vector_indexing", "Preparing meaning-based search"],
+  ["bm25_indexing", "Preparing keyword search"],
+  ["completed", "Ready to search"],
 ] as const;
 
 function stageLabel(stage: string) {
@@ -787,37 +774,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               </section>
               <Search key={base} api={api} base={base} names={Object.keys(documents)} />
               {Object.entries(documents).length > 0 && <section>
-                <h2>Indexed documents</h2>
-                {Object.entries(documents).map(([name, details]) => {
-                  const ingestion = ingestionJobs
-                    .filter((job) => job.result?.document === name
-                      && job.result.version === details.version)
-                    .sort((left, right) => (right.created ?? 0) - (left.created ?? 0))[0];
-                  const result = ingestion?.result;
-                  return (
+                <h2>Uploaded documents</h2>
+                {Object.entries(documents).map(([name, details]) => (
                     <article className="document-card" key={name}>
                       <div className="row">
                         <h3>{name}</h3>
-                        <span className="badge status-approved">Ready for retrieval</span>
+                        <span className="badge status-approved">Ready to search</span>
                       </div>
-                      <dl className="document-facts">
-                        <div><dt>Type</dt><dd>{details.doc_type ?? result?.doc_type ?? "Not recorded"}</dd></div>
-                        <div><dt>Version</dt><dd>{details.version ?? "—"}</dd></div>
-                        <div><dt>Total chunks</dt><dd>{details.chunks ?? result?.chunks ?? "—"}</dd></div>
-                        <div><dt>Embedding model</dt><dd>{result?.embedding_model ?? "Not recorded for this version"}</dd></div>
-                        <div><dt>Embedding dimensions</dt><dd>{result?.embedding_dimensions ?? "Not recorded"}</dd></div>
-                        <div><dt>Vector indexing</dt><dd>{result?.indexing.vector ?? "Previously indexed"}</dd></div>
-                        <div><dt>BM25 indexing</dt><dd>{result?.indexing.bm25 ?? "Previously indexed"}</dd></div>
-                        <div><dt>Total processing time</dt><dd>{result ? `${result.processing_time_seconds.toFixed(2)}s` : "Not recorded"}</dd></div>
-                      </dl>
-                      <details className="document-technical">
-                        <summary>Technical details</summary>
-                        <pre>{JSON.stringify({
-                          document: details,
-                          ...(result ? { ingestion: result } : {}),
-                        }, null, 2)}</pre>
-                      </details>
-                      <DocumentVersions key={base + name + details.version} api={api} base={base} name={name} />
+                      <p className="document-meta">{details.doc_type}</p>
+                      {(details.version ?? 1) > 1 && (
+                        <DocumentVersions key={base + name + details.version} api={api} base={base} name={name} />
+                      )}
                       <button
                         onClick={() =>
                           void action(() =>
@@ -828,11 +795,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           )
                         }
                       >
-                        Delete source and versions
+                        {(details.version ?? 1) > 1 ? "Delete document and versions" : "Delete document"}
                       </button>
                     </article>
-                  );
-                })}
+                ))}
               </section>}
             </>)}
             {tab === "Requirements" && (

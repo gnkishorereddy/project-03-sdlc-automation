@@ -29,7 +29,7 @@ export type RequirementDetailsData = Analysis & {
     selected_document_chunks: number;
   } | null;
 };
-type Version = { version: number; active: boolean; chunks: number; content_hash?: string };
+type Version = { version: number; active: boolean };
 
 const searchMethods = [
   { value: "hybrid", label: "Hybrid" },
@@ -148,13 +148,12 @@ export function DocumentVersions({ api, base, name }: ProjectTool & { name: stri
   return <details onToggle={(event) => {
     if (event.currentTarget.open && !versions && !busy && !error) void load();
   }}>
-    <summary>Document versions</summary>
+    <summary>Upload history</summary>
     {busy && <p role="status">Loading versions…</p>}
     <RequestError error={error} />
     {error && <button type="button" onClick={() => void load()}>Retry version lookup</button>}
     {versions && <ul>{versions.map((version) => <li key={version.version}>
-      Version {version.version} · {version.active ? "Active" : "Archived"} · {version.chunks} chunks
-      {version.content_hash && <small className="knowledge-metadata">SHA-256 {version.content_hash}</small>}
+      Version {version.version} · {version.active ? "Current upload" : "Previous upload"}
     </li>)}</ul>}
   </details>;
 }
