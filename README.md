@@ -832,9 +832,8 @@ is intentionally disabled with 409: every publish operation must use the project
   server-side Tesseract setup.
   Expand **Document versions** to inspect active and archived versions, chunk counts and hashes.
   Document search on the same page supports vector, keyword and hybrid retrieval. Expand
-  **Retrieval options** or **Source filters** for top-k, relevance, reranking, token budget and
-  neighbors. Expand individual hits for source metadata and **Retrieval evaluation** for
-  Precision@k, Recall@k and MRR on the bundled labeled dataset.
+  **Source filters** to narrow by document or document type, and **Retrieval options** to
+  choose a search method and maximum number of results. Expand individual hits for source metadata.
 - **Requirements** starts a background extraction in **Complete documents** or **Query** mode.
   The saved snapshot shows its scope, source citations and analysis findings. Run analysis
   during extraction or afterward. Edit, review, approve and download the saved requirements.

@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useId, useState } from "react";
 import { authorizedFetch } from "./auth";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 type ProjectTool = { api: Api; base: string };
 type DocumentTool = ProjectTool & { names: string[] };
-type Health = { retrieval_mode: string; reranker: string; context_token_budget: number };
 type Citation = {
   chunk_id: string;
   doc: string;
@@ -30,14 +29,13 @@ export type RequirementDetailsData = Analysis & {
     selected_document_chunks: number;
   } | null;
 };
-type Metrics = { precision_at_k: number; recall_at_k: number; mrr: number };
-type Evaluation = {
-  dataset: string;
-  results: Record<string, { k: number; queries: number; metrics: Metrics }>;
-};
 type Version = { version: number; active: boolean; chunks: number; content_hash?: string };
 
-const modes = ["hybrid", "vector", "keyword"];
+const searchMethods = [
+  { value: "hybrid", label: "Hybrid" },
+  { value: "vector", label: "Semantic" },
+  { value: "keyword", label: "Keyword" },
+];
 const exportKinds = [
   ["requirements", "Requirements"], ["findings", "Findings"], ["stories", "User stories"],
   ["test_cases", "Test cases"], ["traceability", "Traceability"],
@@ -65,72 +63,59 @@ function RequestError({ error }: { error: string }) {
 }
 
 function SourceFilters({ names }: { names: string[] }) {
+  const id = useId();
   return <details>
     <summary>Source filters</summary>
     <div className="knowledge-grid">
-      <label>Document<select name="doc"><option value="">All documents</option>
-        {names.map((name) => <option key={name}>{name}</option>)}
-      </select></label>
-      <label>Document type<select name="doc_type"><option value="">Any type</option>
-        {["BRD", "PRD", "Test", "Other"].map((kind) => <option key={kind}>{kind}</option>)}
-      </select></label>
-      <label>Document ID<input name="doc_id" /></label>
-      <label>Section title<input name="section" /></label>
-      <label>Excel sheet<input name="sheet" /></label>
-      <label>Original requirement reference<input name="requirement_ref" placeholder="FR-1" /></label>
-      <label>PDF page<input name="page" type="number" min="1" /></label>
-      <label>Active document version<input name="version" type="number" min="1" /></label>
+      <div className="knowledge-field">
+        <label htmlFor={`${id}-doc`}>Document</label>
+        <small id={`${id}-doc-help`}>Choose one file or include all project files.</small>
+        <select id={`${id}-doc`} name="doc" aria-describedby={`${id}-doc-help`}>
+          <option value="">All documents</option>
+          {names.map((name) => <option key={name}>{name}</option>)}
+        </select>
+      </div>
+      <div className="knowledge-field">
+        <label htmlFor={`${id}-type`}>Document type</label>
+        <small id={`${id}-type-help`}>Limit results to a type such as BRD or PRD.</small>
+        <select id={`${id}-type`} name="doc_type" aria-describedby={`${id}-type-help`}>
+          <option value="">Any type</option>
+          {["BRD", "PRD", "Test", "Other"].map((kind) => <option key={kind}>{kind}</option>)}
+        </select>
+      </div>
     </div>
   </details>;
 }
 
-function RetrievalControls({ defaultK, api }: { defaultK: number; api: Api }) {
-  const [health, setHealth] = useState<Health>();
-  useEffect(() => {
-    let active = true;
-    api<Health>("/health").then((value) => { if (active) setHealth(value); }).catch(() => {});
-    return () => { active = false; };
-  }, [api]);
-  const reranker = health?.reranker ?? "none";
+function RetrievalControls({ defaultK }: { defaultK: number }) {
+  const id = useId();
   return <details>
     <summary>Retrieval options</summary>
     <div className="knowledge-grid">
-      <label>Search method<select name="retrieval_mode">
-        <option value="">Server default{health ? ` (${health.retrieval_mode})` : ""}</option>
-        {modes.map((mode) => <option key={mode}>{mode}</option>)}
-      </select></label>
-      <label>Top-k<input name="k" type="number" min="1" max="50" defaultValue={defaultK} required /></label>
-      <label>Minimum relevance<input name="min_score" type="number" min="0" max="1" step="any" /></label>
-      <label>Context token budget<input name="token_budget" type="number" min="1"
-        max={health?.context_token_budget ?? 128000} placeholder="Server default" /></label>
-      <label>Reranking<select name="rerank" disabled={reranker === "none"}>
-        <option value="">{reranker === "none" ? "Reranker not configured" : `Server default (${reranker})`}</option>
-        <option value="true">Enabled</option><option value="false">Disabled</option>
-      </select></label>
-      <label className="knowledge-checkbox"><input type="checkbox" name="include_neighbors" />
-        Include related neighboring chunks</label>
+      <div className="knowledge-field">
+        <label htmlFor={`${id}-method`}>Search method</label>
+        <small id={`${id}-method-help`}>Hybrid searches by meaning and keywords.</small>
+        <select id={`${id}-method`} name="retrieval_mode" defaultValue="hybrid" aria-describedby={`${id}-method-help`}>
+          {searchMethods.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>
+      <div className="knowledge-field">
+        <label htmlFor={`${id}-limit`}>Max results</label>
+        <small id={`${id}-limit-help`}>Maximum number of matching passages to retrieve.</small>
+        <input id={`${id}-limit`} name="k" type="number" min="1" max="50" defaultValue={defaultK}
+          aria-describedby={`${id}-limit-help`} required />
+      </div>
     </div>
   </details>;
 }
 
 function sourceOptions(form: FormData) {
-  const options: Record<string, string | number> = {};
-  for (const name of ["doc", "doc_type", "doc_id", "section", "sheet", "requirement_ref", "page", "version"]) {
+  const options: Record<string, string> = {};
+  for (const name of ["doc", "doc_type"]) {
     const value = String(form.get(name) ?? "").trim();
-    if (value) options[name] = name === "page" || name === "version" ? Number(value) : value;
+    if (value) options[name] = value;
   }
   return options;
-}
-
-function retrievalOptions(form: FormData) {
-  const values: Record<string, number | boolean> = { include_neighbors: form.has("include_neighbors") };
-  for (const name of ["k", "min_score", "token_budget"]) {
-    const value = form.get(name);
-    if (value) values[name] = Number(value);
-  }
-  const rerank = form.get("rerank");
-  if (rerank) values.rerank = rerank === "true";
-  return values;
 }
 
 function citationLabel(citation: Citation) {
@@ -176,24 +161,22 @@ export function DocumentVersions({ api, base, name }: ProjectTool & { name: stri
 
 export function Search({ api, base, names }: DocumentTool) {
   const [hits, setHits] = useState<Hit[]>();
-  const [evaluation, setEvaluation] = useState<Evaluation>();
   const search = useRequest();
-  const evaluate = useRequest();
-  return <>
+  return (
     <section><details className="document-tool">
-      <summary>Search project documents</summary>
+      <summary>Retrieve document</summary>
       <form onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         setHits(undefined);
         void search.run(async () => setHits(await api(base + "/search", "POST", {
-          query: form.get("query"), mode: form.get("retrieval_mode") || undefined,
-          ...sourceOptions(form), ...retrievalOptions(form),
+          query: form.get("query"), mode: form.get("retrieval_mode"), k: Number(form.get("k")),
+          ...sourceOptions(form),
         })));
       }}>
-        <label>Search query<input name="query" required maxLength={4000} /></label>
+        <label>Write query<input name="query" required maxLength={4000} /></label>
         <SourceFilters names={names} />
-        <RetrievalControls defaultK={5} api={api} />
+        <RetrievalControls defaultK={5} />
         <button disabled={search.busy || names.length === 0}>{search.busy ? "Searching…" : "Search"}</button>
       </form>
       <RequestError error={search.error} />
@@ -206,33 +189,7 @@ export function Search({ api, base, names }: DocumentTool) {
         <SourceInspection api={api} base={base} chunkId={hit.chunk_id} label="Inspect source metadata" />
       </article>)}
     </details></section>
-    <section><details className="document-tool">
-      <summary>Retrieval evaluation</summary>
-      <p>Scores use the bundled labeled classroom dataset.</p>
-      <form className="knowledge-grid" onSubmit={(event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        void evaluate.run(async () => setEvaluation(await api("/retrieval/evaluate", "POST", {
-          k: Number(form.get("k")), mode: form.get("mode"),
-        })));
-      }}>
-        <label>Evaluation top-k<input name="k" type="number" min="1" max="50" defaultValue={3} required /></label>
-        <label>Evaluation mode<select name="mode"><option value="all">All modes</option>
-          {modes.map((mode) => <option key={mode}>{mode}</option>)}
-        </select></label>
-        <button disabled={evaluate.busy}>{evaluate.busy ? "Evaluating…" : "Evaluate retrieval"}</button>
-      </form>
-      <RequestError error={evaluate.error} />
-      {evaluation && <div className="knowledge-table"><table>
-        <caption>{evaluation.dataset}</caption>
-        <thead><tr><th>Mode</th><th>Top-k</th><th>Queries</th><th>Precision@k</th><th>Recall@k</th><th>MRR</th></tr></thead>
-        <tbody>{Object.entries(evaluation.results).map(([mode, { k, queries, metrics }]) =>
-          <tr key={mode}><th scope="row">{mode}</th><td>{k}</td><td>{queries}</td>
-            <td>{metrics.precision_at_k.toFixed(4)}</td><td>{metrics.recall_at_k.toFixed(4)}</td>
-            <td>{metrics.mrr.toFixed(4)}</td></tr>)}</tbody>
-      </table></div>}
-    </details></section>
-  </>;
+  );
 }
 
 export function download(filename: string, blob: Blob) {
@@ -248,7 +205,8 @@ function downloadJson(filename: string, value: unknown) {
   download(filename, new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
 }
 
-export function ExtractRequirements({ api, names, disabled, reextract, submit }: Omit<DocumentTool, "base"> & {
+export function ExtractRequirements({ names, disabled, reextract, submit }: {
+  names: string[];
   disabled: boolean;
   reextract: boolean;
   submit: (body: Record<string, unknown>) => void;
@@ -260,7 +218,7 @@ export function ExtractRequirements({ api, names, disabled, reextract, submit }:
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const queryOptions = scope === "query" ? {
-        query: form.get("query"), retrieval_mode: form.get("retrieval_mode") || undefined, ...retrievalOptions(form),
+        query: form.get("query"), retrieval_mode: form.get("retrieval_mode"), k: Number(form.get("k")),
       } : {};
       submit({
         mode: scope, analyze: form.has("analyze"), ...sourceOptions(form), ...queryOptions,
@@ -271,7 +229,7 @@ export function ExtractRequirements({ api, names, disabled, reextract, submit }:
       </select></label>
       {scope === "query" && <label>Extraction query<input name="query" required maxLength={4000} /></label>}
       <SourceFilters names={names} />
-      {scope === "query" && <RetrievalControls defaultK={8} api={api} />}
+      {scope === "query" && <RetrievalControls defaultK={8} />}
       <label className="knowledge-checkbox"><input name="analyze" type="checkbox" defaultChecked />
         Analyze requirements after extraction</label>
       <button disabled={disabled}>{reextract ? "Extract into new snapshot" : "Extract requirements"}</button>

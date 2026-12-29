@@ -869,7 +869,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                     </button>
                   </div>
                 )}
-                <ExtractRequirements key={base} api={api} names={Object.keys(documents)}
+                <ExtractRequirements key={base} names={Object.keys(documents)}
                   disabled={busy || workflowJobActive || !hasDocuments} reextract={!!state}
                   submit={(body) => submitJob(base + "/requirements/jobs", body)} />
                 <details>

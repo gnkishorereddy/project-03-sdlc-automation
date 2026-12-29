@@ -400,6 +400,16 @@ header {
   margin-bottom: 10px;
 }
 
+.knowledge-field {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.knowledge-field label {
+  margin: 0;
+}
+
 .knowledge-buttons,
 .knowledge-checkbox {
   display: flex;
@@ -414,16 +424,6 @@ header {
 
 .knowledge-metadata {
   display: block;
-}
-
-.knowledge-table {
-  overflow-x: auto;
-}
-
-.knowledge-table th,
-.knowledge-table td {
-  padding: 6px 12px;
-  text-align: left;
 }
 
 .profile-username {
