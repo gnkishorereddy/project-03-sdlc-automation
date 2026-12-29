@@ -241,6 +241,7 @@ function usePanel<T>(api: Api, path: string | null, refreshKey?: number) {
 export function Delivery({ api, path, runId }: { api: Api; path: string; runId: string }) {
   const project = usePanel<Workflow>(api, path);
   const [storyId, setStoryId] = useState("");
+  const supported = Array.isArray(project.data?.approved_stories);
   const stories = project.data?.approved_stories ?? [];
   const selected = stories.find((item) => item.id === storyId);
   const storyQuery = selected ? `?story_id=${encodeURIComponent(selected.id)}` : "";
@@ -318,8 +319,10 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
   </article>;
 
   return <section aria-busy={busy}>
-    <p>Generate Technical Design from the complete BRD/PRD extraction. Approve the design once, then develop one approved story at a time.</p>
-    {project.data?.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
+    {project.data && !supported && <p role="status">
+      Restart the backend and refresh this page to generate Technical Design from draft requirements.
+    </p>}
+    {supported && project.data?.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
     {(project.error || lane.error) && <p role="alert" className="error">{project.error || lane.error}</p>}
     {(story?.export_warning || project.data?.export_warning) && <p role="status">{story?.export_warning || project.data?.export_warning}</p>}
     {downloadError && <p role="alert" className="error">{downloadError}</p>}
@@ -328,7 +331,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
       const data = stage === "design" ? project.data : story;
       const entry = data?.stages[stage];
       const scope = stage === "design" ? data?.design_scope : undefined;
-      const enabled = !!data && !data.blockers.length && !busy && deliveryStages.slice(0, index)
+      const enabled = supported && !!data && !data.blockers.length && !busy && deliveryStages.slice(0, index)
         .every(([prior]) => data?.stages[prior]?.status === "approved");
       const card = <article key={stage}>
         <h3>{label}</h3>
@@ -384,7 +387,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
           {!!entry.result.unreported_tests?.length && <p>Missing passing test results for {entry.result.unreported_tests.join(", ")}</p>}
         </details>}
       </article>;
-      return stage === "design" ? <React.Fragment key={stage}>{card}{storyPicker}</React.Fragment> : card;
+      return stage === "design" ? <React.Fragment key={stage}>{card}{supported && storyPicker}</React.Fragment> : card;
     })}
     {selected && <article>
       <h3>GitHub pull request</h3>
