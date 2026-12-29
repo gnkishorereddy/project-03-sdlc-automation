@@ -799,6 +799,15 @@ summary {
   cursor: pointer;
 }
 
+.document-tool > summary {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.document-tool[open] > summary {
+  margin-bottom: 16px;
+}
+
 article > .row {
   align-items: flex-start;
 }

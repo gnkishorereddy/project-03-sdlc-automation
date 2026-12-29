@@ -180,8 +180,8 @@ export function Search({ api, base, names }: DocumentTool) {
   const search = useRequest();
   const evaluate = useRequest();
   return <>
-    <section>
-      <h2>Search project documents</h2>
+    <section><details className="document-tool">
+      <summary>Search project documents</summary>
       <form onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
@@ -205,8 +205,8 @@ export function Search({ api, base, names }: DocumentTool) {
         <details><summary>Ranking details</summary><pre>{JSON.stringify(hit.scores, null, 2)}</pre></details>
         <SourceInspection api={api} base={base} chunkId={hit.chunk_id} label="Inspect source metadata" />
       </article>)}
-    </section>
-    <section><details>
+    </details></section>
+    <section><details className="document-tool">
       <summary>Retrieval evaluation</summary>
       <p>Scores use the bundled labeled classroom dataset.</p>
       <form className="knowledge-grid" onSubmit={(event) => {
