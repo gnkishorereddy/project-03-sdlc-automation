@@ -19,7 +19,7 @@ from .agents.coordinator import Coordinator
 from .agents.quality import QualityReviewAgent
 from .agents.user_story import UserStoryAgent
 from .agents.test_case import TestCaseAgent
-from .agents.requirements import requirement_context
+from .agents.requirements import requirement_batches, requirement_context
 from .config import input_directory
 from .coverage import compute_coverage, compute_requirement_coverage
 from .ingestion.chunking import document_id
@@ -314,6 +314,118 @@ class Workbench:
             return self._submit_background_job(
                 project, "analysis", analyze, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
             )
+
+    def _selected_requirements(self, project, state, ids):
+        selected = set(ids)
+        if len(selected) != len(ids) or not selected:
+            raise ValueError("Select one or more distinct requirements.")
+        requirements = [item for item in RunResult.model_validate(state["run"]).requirements if item.id in selected]
+        if len(requirements) != len(selected):
+            raise ValueError("Selection contains an unknown requirement.")
+        if "extraction" in state and not state.get("requirements_only"):
+            self._saved_extraction(project, state)
+        if selected.intersection(self.impact(project, state)["requirement_ids"]):
+            raise ValueError("The selected requirements have changed sources. Extract them again first.")
+        if any(state["approvals"].get(f"requirements:{rid}", {}).get("action") == "rejected" for rid in ids):
+            raise ValueError("Review rejected requirements before creating work from them.")
+        return requirements
+
+    def _checked_run(self, project, run_id, revision):
+        state = self.state(project, run_id)
+        if state["revision"] != revision:
+            raise ValueError("Revision conflict; reload the run before retrying.")
+        return state
+
+    @staticmethod
+    def _next_number(items):
+        return max((int(suffix) for item in items if (suffix := item.id.rsplit("-", 1)[-1]).isdigit()),
+                   default=0) + 1
+
+    def _append_generated(self, project, state, run, kind, items, actor):
+        getattr(run, kind).extend(items)
+        state["versions"].update({f"{kind}:{item.id}": 1 for item in items})
+        run.coverage = compute_coverage(run.stories, run.test_cases)
+        run.requirement_coverage = compute_requirement_coverage(run.requirements, run.stories, run.test_cases)
+        state.update(run=run.model_dump(), revision=state["revision"] + 1, requirements_only=False,
+                     semantic_review={"method": "stale", "criteria": [], "verified_percent": 0})
+        state["history"].append({
+            "action": f"create_{kind}", "actor": actor, "time": time.time(), "items": [item.id for item in items],
+        })
+        self.save(project, state)
+        return state
+
+    def selected_story_job(self, project, run_id, request, actor):
+        def get_selection():
+            state = self._checked_run(project, run_id, request.revision)
+            return state, self._selected_requirements(project, state, request.requirement_ids)
+
+        def generate(progress):
+            with self.project_lock(project):
+                state, requirements = get_selection()
+                coordinator = self.coordinator(project)
+                run = RunResult.model_validate(state["run"])
+                agent = UserStoryAgent(coordinator.llm, ShortTermMemory(), coordinator.long)
+                batches = list(requirement_batches(requirements, coordinator.s.context_char_budget,
+                                                   agent.tokens, coordinator.s.context_token_budget))
+                if len(batches) != 1:
+                    raise ValueError("Select fewer related requirements for a single story.")
+                context, labels = requirement_context(requirements)
+                progress("drafting one story from the selected requirements", 40)
+                stories = agent.run(context, labels, 1, run.query, requirements,
+                                    self._next_number(run.stories), combine=True)
+                if len(stories) != 1 or set(stories[0].requirement_ids) != set(request.requirement_ids):
+                    raise ValueError("Could not draft one story covering the selection. Try a smaller group of related requirements.")
+                state.setdefault("selected_story_ids", []).append(stories[0].id)
+                return self._append_generated(project, state, run, "stories", stories, actor)
+
+        with self.project_lock(project):
+            get_selection()
+            return self._submit_background_job(project, "story", generate, lambda state, elapsed: {"run_id": run_id})
+
+    def create_task(self, project, run_id, request, actor):
+        with self.project_lock(project):
+            state = self._checked_run(project, run_id, request.revision)
+            self._selected_requirements(project, state, request.requirement_ids)
+            tasks = state.setdefault("tasks", [])
+            task = {"id": f"TASK-{len(tasks) + 1:03d}", "title": request.title,
+                    "description": request.description, "requirement_ids": request.requirement_ids}
+            tasks.append(task)
+            state["history"].append({"action": "create_task", "actor": actor, "time": time.time(), "task_id": task["id"]})
+            self.save(project, state)
+            return state
+
+    def story_tests_job(self, project, run_id, story_id, revision, actor):
+        def get_story():
+            state = self._checked_run(project, run_id, revision)
+            run = RunResult.model_validate(state["run"])
+            story = next((item for item in run.stories if item.id == story_id), None)
+            if story is None:
+                raise FileNotFoundError("Story not found.")
+            requirements = self._selected_requirements(project, state, story.requirement_ids)
+            if not self._is_approved(state, "stories", story.id) or not all(
+                self._is_approved(state, "requirements", item.id) for item in requirements
+            ):
+                raise ValueError("Approve the story and its linked requirements before generating tests.")
+            if any(case.story_id == story_id for case in run.test_cases):
+                raise ValueError("This story already has test cases.")
+            return state, run, story, requirements
+
+        def generate(progress):
+            with self.project_lock(project):
+                state, run, story, requirements = get_story()
+                coordinator = self.coordinator(project)
+                agent = TestCaseAgent(coordinator.llm, ShortTermMemory(), coordinator.long)
+                context, _ = requirement_context(requirements)
+                progress("drafting tests for the approved story", 40)
+                cases = agent.run([story], context, self._next_number(run.test_cases))
+                if not cases:
+                    raise ValueError("No valid test cases were generated for this story.")
+                return self._append_generated(project, state, run, "test_cases", cases, actor)
+
+        with self.project_lock(project):
+            get_story()
+            return self._submit_background_job(project, "story_tests", generate,
+                                               lambda state, elapsed: {"run_id": run_id})
 
     def job(self, project, request):
         with self.project_lock(project):
@@ -613,9 +725,14 @@ class Workbench:
             if decision == "approved":
                 if any(artifact_id in ids for ids in (impact["requirement_ids"], impact["story_ids"], impact["test_case_ids"])):
                     raise ValueError("Source changed; regenerate before approving")
-                if kind == "stories" and not all(self._is_approved(state, "requirements", item["id"])
-                                                for item in state["run"]["requirements"]):
-                    raise ValueError("Approve the run's requirements before approving stories")
+                if kind == "stories":
+                    if artifact_id in state.get("selected_story_ids", []):
+                        story = next(item for item in state["run"]["stories"] if item["id"] == artifact_id)
+                        required_ids = story["requirement_ids"]
+                    else:
+                        required_ids = [item["id"] for item in state["run"]["requirements"]]
+                    if not all(self._is_approved(state, "requirements", rid) for rid in required_ids):
+                        raise ValueError("Approve the linked requirements before approving stories")
             event = dict(action=decision, artifact=key, actor=actor, comment=comment, revision=revision,
                          version=state["versions"][key], time=time.time())
             state["approvals"][key] = event

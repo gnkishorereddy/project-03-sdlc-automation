@@ -8,7 +8,8 @@ class UserStoryAgent(BaseAgent):
     name = "UserStoryAgent"
 
     def run(self, context: str, valid_labels: dict[str, str], max_items: int, query: str,
-            requirements: list[Requirement] | None = None, start_index: int = 1) -> list[UserStory]:
+            requirements: list[Requirement] | None = None, start_index: int = 1, *,
+            combine: bool = False) -> list[UserStory]:
         payload = {"max_items": max_items, "query": query}
         if requirements is not None:
             payload["requirements"] = []
@@ -19,7 +20,12 @@ class UserStoryAgent(BaseAgent):
                     "sources": [label for label, chunk_id in valid_labels.items() if chunk_id in source_ids],
                 })
         schema = RequirementStoriesResponse if requirements is not None else StoriesResponse
-        data = self._ask("user_stories", INSTR, context, payload, schema, recall_query=query)
+        instructions = INSTR
+        if combine:
+            payload["combine_requirements"] = True
+            instructions += (" Return one cohesive story covering every selected requirement. Add separately "
+                             "mapped criteria as needed. If the selection cannot form one story, return an empty list.")
+        data = self._ask("user_stories", instructions, context, payload, schema, recall_query=query)
         by_id = {r.id: r for r in requirements or []}
         stories = []
         for proposal in data.stories[:max_items]:

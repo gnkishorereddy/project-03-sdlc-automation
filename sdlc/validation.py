@@ -87,6 +87,15 @@ class GenerateFromRequirementsRequest(SnapshotRevision):
     max_refine_rounds: Rounds = 2
 
 
+class RequirementSelection(SnapshotRevision):
+    requirement_ids: list[Text] = Field(min_length=1)
+
+
+class TaskRequest(RequirementSelection):
+    title: Annotated[Text, Field(max_length=200)]
+    description: Annotated[Text, Field(max_length=4000)]
+
+
 class RequirementRequest(ProcessingRequest):
     mode: Literal["query", "document"] = "document"
     analyze: Annotated[bool, Field(strict=True)] = True

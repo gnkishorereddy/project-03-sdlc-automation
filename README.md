@@ -835,8 +835,11 @@ is intentionally disabled with 409: every publish operation must use the project
   choose a search method and maximum number of results. Expand individual hits for source metadata.
 - **Requirements** starts a background extraction in **Complete documents** or **Query** mode.
   Choose a document and select **Extract requirements** to run extraction and analysis together.
-  Review the saved requirements, citations and findings, then select **Generate stories and tests**
-  below the requirements. The saved IDs, citations and valid approvals carry forward.
+  Review the saved requirements, citations and findings. Select one requirement or several
+  related requirements and use **Draft one story** or **Add task**. The story links every
+  selected requirement, and the task form records a title and description with the same links.
+  Open **Stories & Tasks** to review the work. Approve a story and its linked requirements
+  before using **Generate tests** on that story.
   **Advanced options** contains query mode, the story limit, and full workflow generation.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,

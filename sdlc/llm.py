@@ -206,6 +206,7 @@ class MockLLM(LLM):
     @staticmethod
     def _requirement_stories(payload):
         stories = []
+        combine = payload.get("combine_requirements", False)
         for req in payload["requirements"]:
             sentence = re.sub(r"^(?:FR|NFR|BR|CON|REQ|C)-[\w-]+[:.]?\s*", "", req["text"], flags=re.I)
             role = next((r for r in _ROLES if re.search(rf"\b{r}s?\b", sentence, re.I)), "user")
@@ -223,8 +224,21 @@ class MockLLM(LLM):
                             "priority": "Must" if re.search(r"shall|must", sentence, re.I) else "Should",
                             "sources": req["sources"], "requirement_ids": [req["id"]],
                             "criterion_requirement_ids": [[req["id"]], [req["id"]]]})
-            if len(stories) >= payload.get("max_items", 8):
+            if not combine and len(stories) >= payload.get("max_items", 8):
                 break
+        if combine and stories:
+            combined = stories[0].copy()
+            criteria = {}
+            for story in stories:
+                for criterion, links in zip(story["acceptance_criteria"], story["criterion_requirement_ids"]):
+                    ids = criteria.setdefault(criterion, [])
+                    ids.extend(rid for rid in links if rid not in ids)
+            combined.update(
+                acceptance_criteria=list(criteria), criterion_requirement_ids=list(criteria.values()),
+                requirement_ids=[rid for story in stories for rid in story["requirement_ids"]],
+                sources=list(dict.fromkeys(source for story in stories for source in story["sources"])),
+            )
+            return {"stories": [combined]}
         return {"stories": stories}
 
     def _stories(self, prompt, payload):

@@ -19,7 +19,8 @@ from .models import RequirementAnalysisReport, RunResult, Text, ValidatedModel
 from .persistence import write_json, write_text
 from .storage import safe_path
 from .validation import (AnalyzeRequest, GenerateFromRequirementsRequest, GenerateRequest, RequirementRequest,
-                         SearchRequest, SnapshotRevision, metadata_filters, retrieval_options)
+                         RequirementSelection, SearchRequest, SnapshotRevision, TaskRequest, metadata_filters,
+                         retrieval_options)
 from .workbench import Workbench
 
 router = APIRouter(prefix="/projects", tags=["workbench"])
@@ -200,6 +201,21 @@ def analysis_job(project: str, run: str, req: SnapshotRevision):
 @router.post("/{project}/runs/{run}/generate/jobs")
 def continue_job(project: str, run: str, req: GenerateFromRequirementsRequest):
     return invoke(lambda: service().continue_job(project, run, req))
+
+
+@router.post("/{project}/runs/{run}/stories/jobs", status_code=202)
+def draft_selected_story(project: str, run: str, req: RequirementSelection, user=Depends(require_user)):
+    return invoke(lambda: service().selected_story_job(project, run, req, user["sub"]))
+
+
+@router.post("/{project}/runs/{run}/tasks", status_code=201)
+def create_task(project: str, run: str, req: TaskRequest, user=Depends(require_user)):
+    return invoke(lambda: service().create_task(project, run, req, user["sub"]))
+
+
+@router.post("/{project}/runs/{run}/stories/{story}/tests/jobs", status_code=202)
+def draft_story_tests(project: str, run: str, story: str, req: SnapshotRevision, user=Depends(require_user)):
+    return invoke(lambda: service().story_tests_job(project, run, story, req.revision, user["sub"]))
 
 
 @router.get("/{project}/runs")

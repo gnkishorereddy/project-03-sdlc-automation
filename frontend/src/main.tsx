@@ -6,6 +6,7 @@ import { Delivery, Incidents } from "./delivery";
 import { DocumentVersions, Exports, ExtractRequirements, Feedback, RequirementDetails, Search, SourceInspection } from "./knowledge";
 import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
+type Task = { id: string; title: string; description: string; requirement_ids: string[] };
 type RunSummary = { run_id: string; query: string; created?: number; requirements_only?: boolean };
 type Job = {
   id: string;
@@ -46,6 +47,7 @@ type State = {
   };
   revision: number;
   requirements_only?: boolean;
+  tasks?: Task[];
   extraction?: { analysis_performed: boolean };
   approvals: Record<string, { action: string }>;
   versions: Record<string, number>;
@@ -77,7 +79,7 @@ const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
 const tabLabels: Record<Tab, string> = {
   Documents: "Documents",
   Requirements: "Requirements",
-  Stories: "User Stories",
+  Stories: "Stories & Tasks",
   Tests: "Test Cases",
   Traceability: "Traceability",
   Approvals: "Approvals",
@@ -285,8 +287,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<Artifact | null>(null),
-    [impact, setImpact] = useState<{ extraction_stale?: boolean } | null>(null),
+    [impact, setImpact] = useState<{ extraction_stale?: boolean; requirement_ids?: string[] } | null>(null),
     [mode, setMode] = useState("mock");
+  const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
+  const [addingTask, setAddingTask] = useState(false);
   const context = useRef({ project: "", run: "" });
   const snapshotRequest = useRef(0);
   const settingsDirty = useRef(false);
@@ -306,11 +310,21 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const requirements = state?.run.requirements ?? [];
   const requirementNumbers = new Map(requirements.map(({ id }, index) => [id, index + 1]));
   const uncoveredRequirements = requirements.filter((requirement) => uncoveredIds.has(requirement.id));
+  const staleRequirementIds = new Set(impact?.requirement_ids);
+  const selectedRequirements = pickedRequirements.filter((id) =>
+    requirementNumbers.has(id) && !staleRequirementIds.has(id)
+    && state?.approvals[`requirements:${id}`]?.action !== "rejected");
+  const tasks = state?.tasks ?? [];
+  const canCreateWork = !busy && !workflowJobActive && !extractionStale && !editing && selectedRequirements.length > 0;
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("sdlc-theme", theme);
   }, [theme]);
   useEffect(() => { localStorage.setItem("sdlc-tab", tab); }, [tab]);
+  useEffect(() => {
+    setPickedRequirements([]);
+    setAddingTask(false);
+  }, [runBase]);
   useEffect(() => {
     if (!ingestionActive) return;
     setClock(Date.now());
@@ -439,12 +453,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       selectProject(p.id);
     }, false);
   }
-  function submitJob(path: string, body: Record<string, unknown>) {
+  function submitJob(path: string, body: Record<string, unknown>, onQueued?: () => void) {
     void action(async () => {
       const job = await api<Job>(path, "POST", body);
       submittedJob.current = job.id;
       sessionStorage.setItem("sdlc-job-" + project, job.id);
       setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]);
+      onQueued?.();
     });
   }
   async function deleteProject() {
@@ -708,8 +723,11 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               .map((j) => (
                 <section key={j.id} aria-live="polite">
                   <strong>
-                    {j.kind === "extraction" ? "Requirement extraction" : j.kind === "analysis"
-                      ? "Requirement analysis" : "Workflow generation"} · {j.status}
+                    {(j.kind === "extraction" && "Requirement extraction") ||
+                      (j.kind === "analysis" && "Requirement analysis") ||
+                      (j.kind === "story" && "Story drafting") ||
+                      (j.kind === "story_tests" && "Test drafting") ||
+                      "Workflow generation"} · {j.status}
                   </strong>
                   <p>{j.failed_stage ?? j.stage}</p>
                   <progress value={j.progress} max="100" />
@@ -839,6 +857,44 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 Generate a workflow to review requirements, stories and tests.
               </section>
             )}
+            {state && tab === "Requirements" && requirements.length > 0 && (
+              <section className="requirement-selection" data-task-open={addingTask}>
+                <div className="row">
+                  <strong>{selectedRequirements.length
+                    ? `${selectedRequirements.length} selected`
+                    : "Select requirements that belong together"}</strong>
+                  <div className="knowledge-buttons">
+                    <button type="button" className="primary" disabled={!canCreateWork}
+                      onClick={() => submitJob(runBase + "/stories/jobs", {
+                        revision: state.revision, requirement_ids: selectedRequirements,
+                      }, () => {
+                        setPickedRequirements([]);
+                        setAddingTask(false);
+                        setTab("Stories");
+                      })}>Draft one story</button>
+                    <button type="button" disabled={!canCreateWork}
+                      onClick={() => setAddingTask((open) => !open)}>{addingTask ? "Cancel task" : "Add task"}</button>
+                  </div>
+                </div>
+                {addingTask && <form onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = new FormData(event.currentTarget);
+                  void action(async () => {
+                    await api(runBase + "/tasks", "POST", {
+                      revision: state.revision, requirement_ids: selectedRequirements,
+                      title: form.get("title"), description: form.get("description"),
+                    });
+                    setPickedRequirements([]);
+                    setAddingTask(false);
+                    setTab("Stories");
+                  });
+                }}>
+                  <label>Task title<input name="title" required maxLength={200} /></label>
+                  <label>What needs to be done?<textarea name="description" required maxLength={4000} /></label>
+                  <button type="submit" className="primary" disabled={!canCreateWork}>Save task</button>
+                </form>}
+              </section>
+            )}
             {state && artifactTab[tab] && (
               <>
                 {kind === "requirements" ? <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2> : <div className="stats">
@@ -858,12 +914,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         <span className={`badge status-${status}`}>
                           {status}
                         </span>
-                        {kind === "requirements" && uncoveredIds.has(a.id) && <span className="badge">No story</span>}
+                        {kind === "requirements" && tasks.some((task) => task.requirement_ids.includes(a.id))
+                          && <span className="badge">Task linked</span>}
                       </div>
                       <small>
                         {number == null ? `${a.id} · Version ${state.versions[kind + ":" + a.id]}` : `Requirement ${number}`}
                         {typeof a.category === "string" && ` · ${a.category.replaceAll("_", " ")}`}
                       </small>
+                      {kind === "stories" && Array.isArray(a.requirement_ids) && (
+                        <p>{(a.requirement_ids as string[]).map((id) => requirementNumbers.get(id))
+                          .filter((number) => number != null).map((number) => `Requirement ${number}`).join(" · ")}</p>
+                      )}
                       {a.i_want !== undefined && (
                         <p>
                           As a {String(a.as_a)}, I want {String(a.i_want)}, so
@@ -906,6 +967,15 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         })}
                       </details>
                       <div className="actions">
+                        {kind === "requirements" && <label className="knowledge-checkbox">
+                          <input type="checkbox" checked={selectedRequirements.includes(a.id)}
+                            disabled={busy || workflowJobActive || extractionStale || staleRequirementIds.has(a.id) || status === "rejected"}
+                            onChange={(event) => {
+                              const selected = event.currentTarget.checked;
+                              setPickedRequirements((ids) => selected ? [...ids, a.id] : ids.filter((id) => id !== a.id));
+                            }} />
+                          Select for story or task
+                        </label>}
                         <button
                           onClick={() => {
                             setEditRevision(state.revision);
@@ -925,12 +995,19 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                         >
                           Reject
                         </button>
-                        {!state.requirements_only && <button
+                        {kind === "stories" && !state.run.test_cases.some((test) => test.story_id === a.id) && (
+                          <button type="button" disabled={busy || workflowJobActive || status !== "approved" || !!editing}
+                            title={status === "approved" ? undefined : "Approve this story before generating tests"}
+                            onClick={() => submitJob(runBase + "/stories/" + encodeURIComponent(a.id) + "/tests/jobs",
+                              { revision: state.revision }, () => setTab("Tests"))}>
+                            Generate tests
+                          </button>
+                        )}
+                        {(kind === "test_cases" || (kind === "stories" && state.run.test_cases.some((test) => test.story_id === a.id))) && <button
                           onClick={() =>
                             void action(() =>
                               api(runBase + "/regenerate", "POST", {
-                                requirement_ids:
-                                  kind === "requirements" ? [a.id] : [],
+                                requirement_ids: [],
                                 story_ids: kind === "stories" ? [a.id] : [],
                                 test_case_ids:
                                   kind === "test_cases" ? [a.id] : [],
@@ -1024,12 +1101,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 <button onClick={() => setEditing(null)}>Cancel</button>
               </section>
             )}
-            {tab === "Requirements" && state?.requirements_only && state.run.requirements.length > 0 && (
+            {tab === "Stories" && tasks.length > 0 && (
               <section>
-                <button className="primary" type="button" disabled={busy || workflowJobActive || extractionStale || !!editing}
-                  onClick={() => submitJob(runBase + "/generate/jobs", { revision: state.revision, max_stories: maxStories })}>
-                  Generate stories and tests
-                </button>
+                <h2>Tasks</h2>
+                {tasks.map((task) => (
+                  <article key={task.id}>
+                    <h3>{task.title}</h3>
+                    <p>{task.description}</p>
+                    <small>{task.requirement_ids.map((id) => requirementNumbers.get(id))
+                      .filter((number) => number != null).map((number) => `Requirement ${number}`).join(" · ")}</small>
+                  </article>
+                ))}
               </section>
             )}
             {state && tab === "Traceability" && (

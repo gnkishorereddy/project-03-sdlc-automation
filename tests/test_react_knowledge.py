@@ -18,6 +18,73 @@ def wait_for_job(client, project, job_id):
     raise AssertionError("Background job did not finish")
 
 
+def test_selected_requirements_create_one_story_or_task_and_tests_are_separate(client):
+    project = client.post("/projects", json={"name": "Selected work items"}).json()["id"]
+    base = f"/projects/{project}"
+    document = b"""# Invoice workflow
+
+FR-1: The system must validate the invoice number.
+FR-2: The system must flag duplicate invoices.
+FR-3: The system must archive invoices after approval.
+"""
+    assert client.post(base + "/documents", files={"file": ("invoices.md", document)}).is_success
+    submitted = client.post(base + "/requirements/jobs", json={"mode": "document"}).json()
+    extracted = wait_for_job(client, project, submitted["id"])
+    assert extracted["status"] == "completed", extracted
+    path = base + "/runs/" + extracted["run_id"]
+    initial = client.get(path).json()
+    requirements = initial["run"]["requirements"]
+    selected = [item["id"] for item in requirements[:2]]
+    assert len(requirements) == 3
+    for invalid in ([selected[0], selected[0]], ["unknown"]):
+        assert client.post(path + "/stories/jobs", json={"revision": 1, "requirement_ids": invalid}).status_code == 409
+
+    task = client.post(path + "/tasks", json={
+        "revision": 1, "requirement_ids": [requirements[2]["id"]],
+        "title": "Set up archived invoice storage", "description": "Create the archive directory.",
+    })
+    assert task.status_code == 201, task.text
+    assert task.json()["tasks"][0]["requirement_ids"] == [requirements[2]["id"]]
+    assert task.json()["run"]["stories"] == task.json()["run"]["test_cases"] == []
+
+    response = client.post(path + "/stories/jobs", json={
+        "revision": task.json()["revision"], "requirement_ids": selected,
+    })
+    assert response.status_code == 202, response.text
+    generated = wait_for_job(client, project, response.json()["id"])
+    assert generated["status"] == "completed", generated
+    state = client.get(path).json()
+    story, = state["run"]["stories"]
+    revision = state["revision"]
+    assert set(story["requirement_ids"]) == set(selected)
+    assert state["run"]["requirements"] == requirements
+    assert state["run"]["test_cases"] == []
+    assert state["tasks"] == task.json()["tasks"]
+    test_path = path + f"/stories/{story['id']}/tests/jobs"
+    assert client.post(test_path, json={"revision": revision}).status_code == 409
+
+    for requirement in selected:
+        response = client.post(path + "/decisions", json={
+            "revision": revision, "kind": "requirements", "artifact_id": requirement,
+            "decision": "approved", "actor": "Teacher",
+        })
+        assert response.is_success, response.text
+    approval = client.post(path + "/decisions", json={
+        "revision": revision, "kind": "stories", "artifact_id": story["id"],
+        "decision": "approved", "actor": "Teacher",
+    })
+    assert approval.is_success, approval.text
+    response = client.post(test_path, json={"revision": revision})
+    assert response.status_code == 202, response.text
+    tested = wait_for_job(client, project, response.json()["id"])
+    assert tested["status"] == "completed", tested
+    complete = client.get(path).json()
+    assert complete["run"]["test_cases"]
+    assert {case["story_id"] for case in complete["run"]["test_cases"]} == {story["id"]}
+    assert complete["approvals"] == approval.json()["approvals"]
+    assert client.post(test_path, json={"revision": complete["revision"]}).status_code == 409
+
+
 def test_saved_requirements_survive_restart_and_promote_without_extracting(client, monkeypatch):
     from pathlib import Path
 
