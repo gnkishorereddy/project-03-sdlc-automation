@@ -825,8 +825,8 @@ is intentionally disabled with 409: every publish operation must use the project
 ### Knowledge tools in React
 
 - **Documents** uploads PDF, DOCX, Markdown, text or Excel files into the selected project.
-  Choose a document type and set scanned-PDF OCR to **Server default**, **Enabled**, or
-  **Disabled** for that upload. Per-file cards show actual upload/processing stages, elapsed time
+  Choose a document type and set scanned-PDF OCR to **Enabled** or **Disabled** for that upload.
+  **Disabled** is selected initially. Per-file cards show actual upload/processing stages, elapsed time
   and errors. Successful cards show the active version, chunks, embedding model/dimensions and
   vector/BM25 readiness; raw metadata is under **Technical details**. OCR still requires the
   server-side Tesseract setup.

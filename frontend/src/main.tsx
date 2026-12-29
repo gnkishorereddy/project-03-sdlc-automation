@@ -789,8 +789,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                   <label>Document type<select name="doc_type">
                     <option>BRD</option><option>PRD</option><option>Test</option><option>Other</option>
                   </select></label>
-                  <label>OCR for scanned PDFs<select name="ocr">
-                    <option value="">Server default</option><option value="true">Enabled</option>
+                  <label>OCR for scanned PDFs<select name="ocr" defaultValue="false">
+                    <option value="true">Enabled</option>
                     <option value="false">Disabled</option>
                   </select></label>
                   <button disabled={busy}>Upload documents</button>
