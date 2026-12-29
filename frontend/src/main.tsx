@@ -6,7 +6,7 @@ import { Delivery, Incidents } from "./delivery";
 import { DocumentVersions, Exports, ExtractRequirements, Feedback, RequirementDetails, Search, SourceInspection } from "./knowledge";
 import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
-type RunSummary = { run_id: string; query: string; requirements_only?: boolean };
+type RunSummary = { run_id: string; query: string; created?: number; requirements_only?: boolean };
 type IngestionResult = {
   document: string;
   doc_type: string;
@@ -682,17 +682,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             <p className="eyebrow">AI WORKBENCH</p>
             <h1>{tab}</h1>
           </div>
-          <label>
-            Workflow snapshot
-            <select value={runId} onChange={(e) => selectRun(e.target.value)}>
-              <option value="">Select run</option>
-              {runs.map((r) => (
-                <option key={r.run_id} value={r.run_id}>
-                  {r.requirements_only ? "Requirements · " : ""}{r.query} · {r.run_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
           <HeaderActions theme={theme} username={username} logout={logout}
             toggleTheme={() => setTheme((current) => current === "dark" ? "light" : "dark")} />
         </header>
@@ -907,7 +896,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </details>
               </section>
             )}
-            {!state && tab !== "Requirements" && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "History", "Exports"].includes(tab)) && (
+            {!state && tab !== "Requirements" && (artifactTab[tab] || ["Traceability", "Approvals", "Integrations", "Exports"].includes(tab)) && (
               <section>
                 Generate a workflow to review requirements, stories and tests.
               </section>
@@ -1217,6 +1206,23 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 ))}
               </section>
             )}
+            {tab === "History" && runs.length === 0 && <section>No saved runs yet.</section>}
+            {tab === "History" && runs.length > 1 && (
+              <section>
+                <label>
+                  Saved run
+                  <select value={runId} onChange={(event) => selectRun(event.target.value)}>
+                    <option value="" disabled>Choose a saved run</option>
+                    {[...runs].reverse().map((run) => (
+                      <option key={run.run_id} value={run.run_id}>
+                        {run.requirements_only ? "Requirements · " : ""}{run.query}
+                        {run.created != null && ` · ${new Date(run.created * 1000).toLocaleString()}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </section>
+            )}
             {state && tab === "History" && (
               <section>
                 <h2>Workflow metrics</h2>
@@ -1237,7 +1243,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               <Exports key={runBase} path={runBase} runId={state.run.run_id} run={state.run} />}
             {tab === "Delivery" && (runId
               ? <Delivery key={runBase} api={api} path={runBase + "/delivery"} runId={runId} />
-              : <section>Select a workflow snapshot to generate a delivery bundle.</section>)}
+              : <section>Generate a workflow from Requirements to start delivery.</section>)}
             {tab === "Incidents" && <Incidents key={base} api={api} path={base + "/incidents"} />}
             {tab === "Settings" && <Feedback key={base} api={api} base={base} />}
             {tab === "Settings" && (

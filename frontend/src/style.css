@@ -454,11 +454,6 @@ header {
   border-color: var(--danger);
 }
 
-header > label {
-  width: min(330px, 38%);
-  margin: 0 0 0 auto;
-}
-
 h1,
 h2,
 h3,
@@ -585,8 +580,7 @@ textarea {
 }
 
 aside input,
-aside select,
-header select {
+aside select {
   width: 100%;
 }
 
@@ -1087,10 +1081,6 @@ ol {
     flex-wrap: wrap;
   }
 
-  header > label {
-    flex: 1 1 210px;
-    width: auto;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1113,11 +1103,6 @@ ol {
   header > :first-child {
     flex: 1;
     min-width: 0;
-  }
-
-  header > label {
-    order: 1;
-    flex-basis: 100%;
   }
 
   section,
