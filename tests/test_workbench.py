@@ -483,7 +483,16 @@ def test_delivery_approval_workflow_and_github_modes(bench, monkeypatch):
     approve_all(bench, state)
     with pytest.raises(ValueError, match="design stage"):
         action("development", "generate")
-    action("design", "generate")
+    design = action("design", "generate")["stages"]["design"]["artifact"]
+    assert [row["requirement"] for row in design["coverage"]] == [
+        f"R{index}" for index, _ in enumerate(state["run"]["requirements"], 1)
+    ]
+    assert {view["kind"] for view in design["diagrams"]} == {"architecture", "workflow", "data"}
+    assert current()["design_scope"]["warning"] is None
+    invalid_design = deepcopy(design)
+    invalid_design["diagrams"][0]["edges"][0]["target"] = "missing-component"
+    with pytest.raises(ValueError, match="existing node"):
+        action("design", "edit", invalid_design)
     stale = current()["revision"]
     action("design", "approve")
     with pytest.raises(ValueError, match="Delivery changed"):
@@ -555,13 +564,34 @@ def test_delivery_approval_workflow_and_github_modes(bench, monkeypatch):
     action("design", "edit", {"architecture": "Updated design",
                                "file_plan": [{"path": "app.py", "purpose": "CLI entry point"}]})
     assert list(current()["stages"]) == ["design"]
+    assert current()["stages"]["design"]["artifact"]["diagrams"] == design["diagrams"]
     first_id = state["run"]["requirements"][0]["id"]
     value.decide(project, run, "requirements", first_id, "rejected", state["revision"], "Teacher", "Recheck")
     assert not current()["stages"]
 
 
+@pytest.mark.parametrize("scope", [{"mode": "query"}, {"filters": {"section": "Limited scope"}}])
+def test_technical_design_requires_complete_document_scope(bench, scope):
+    from sdlc import engineering
+
+    value, project = bench
+    state = generate(bench, 1)
+    state["run"]["scope"].update(scope)
+    value.save(project, state)
+    approve_all(bench, state)
+    run = state["run"]["run_id"]
+    workflow = engineering.get(value, project, run)
+    assert "complete BRD/PRD" in workflow["design_scope"]["warning"]
+    with pytest.raises(ValueError, match="complete BRD/PRD"):
+        engineering.operate(value, project, run, engineering.StageRequest(
+            stage="design", action="generate", revision=workflow["revision"],
+        ), "Teacher")
+    assert not engineering.get(value, project, run)["stages"]
+
+
 def test_live_developer_agent_receives_context_and_returns_source(bench, monkeypatch):
     from sdlc import engineering
+    from sdlc.technical_design import mock_design
     from sdlc.workbench_api import StageRequest
 
     value, project = bench
@@ -571,16 +601,23 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
     coordinator = value.coordinator(project)
     monkeypatch.setattr(coordinator.s, "llm_provider", "anthropic")
     prompts = []
+    design_requests = 0
     test_requests = 0
 
     file_plan = [{"path": "app.py", "purpose": "Run the application"},
                  {"path": "accounts.py", "purpose": "Apply the approved account rules"}]
 
     def complete(system, prompt, max_tokens):
-        nonlocal test_requests
+        nonlocal design_requests, test_requests
         prompts.append(prompt)
         if prompt.startswith("TASK: design"):
-            return json.dumps({"architecture": "Implement account rules", "file_plan": file_plan})
+            design_requests += 1
+            requirements = json.loads(prompt.split("INPUT_JSON:\n", 1)[1].split("\n\nInvalid response:", 1)[0])["requirements"]
+            design = mock_design(requirements)
+            design.update(architecture="Implement account rules", file_plan=file_plan)
+            if design_requests == 1:
+                design["coverage"].pop()
+            return json.dumps(design)
         if prompt.startswith("TASK: review"):
             return json.dumps({"findings": []})
         if prompt.startswith("TASK: tests"):
@@ -610,6 +647,9 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
     context = json.loads(prompts[-1].split("INPUT_JSON:\n", 1)[1])
     assert "acceptance_criteria" in context["stories"][0] and context["requirements"]
     assert context["upstream_artifacts"]["design"]["file_plan"] == file_plan
+    assert design_requests == 2
+    assert len(context["upstream_artifacts"]["design"]["coverage"]) == len(state["run"]["requirements"])
+    assert "diagrams" not in context["upstream_artifacts"]["design"]
     assert "repository" not in context
     files = result["stages"]["development"]["artifact"]["files"]
     assert set(files) == {"app.py", "accounts.py"}

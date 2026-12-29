@@ -96,9 +96,13 @@ Upgrading from the older in-memory key requires one fresh sign-in.
 
 1. Upload a BRD or PRD, generate a workflow snapshot, then approve its
    requirements and stories in that order under **Approvals**. Acceptance criteria belong to the stories.
-2. In **Delivery**, generate and approve **Technical design**. The agent proposes an architecture and
-   a file plan from the approved requirements, stories and criteria. Delivery shows a visual
-   architecture preview based on that plan and can export it as a PNG. No starter repository is required.
+2. In **Delivery**, generate and approve **Technical design** from a full-document extraction. Leave
+   the Requirements query blank for the BRD/PRD selection you want to design. The technical design
+   covers interfaces, data and storage, business rules, errors and operations, and a verification plan.
+   Every approved requirement must map to an implementation approach and files in the Python plan,
+   including requirements without a story. Expand each architecture, workflow or additional design
+   diagram to preview it and select **Download PNG**. Mock mode provides simulated diagrams and a
+   simulated design. Regenerate older designs to produce structured details and diagrams.
 3. Generate **Development**. The Developer Agent implements the plan from scratch. The supported
    structure is Python 3.11, standard-library code, an `app.py` entry point with `main()`
    and a `raise SystemExit(main())` guard, and up to seven

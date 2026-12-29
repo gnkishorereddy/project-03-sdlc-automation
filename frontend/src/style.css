@@ -986,23 +986,24 @@ article > .row h3 {
   background: var(--surface);
 }
 
-.architecture-preview h4 {
-  margin: 0;
-  font-size: 14px;
+.architecture-preview > button {
+  margin: 12px 0;
 }
 
-.architecture-preview p {
-  margin: 3px 0 10px;
-  font-size: 12px;
+.design-description {
+  white-space: pre-wrap;
 }
 
-.architecture-preview .row {
-  align-items: center;
-  margin-bottom: 12px;
+.design-coverage li + li {
+  margin-top: 14px;
 }
 
-.architecture-preview .row p {
-  margin-bottom: 0;
+.design-coverage p {
+  margin: 6px 0;
+}
+
+.design-coverage code {
+  margin-right: 10px;
 }
 
 .architecture-image {

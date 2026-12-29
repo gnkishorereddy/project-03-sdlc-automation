@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { authorizedFetch } from "./auth";
 import { download } from "./knowledge";
 
@@ -10,9 +10,22 @@ const deliveryStages = [
   ["tests", "Test automation"],
 ] as const;
 type Stage = typeof deliveryStages[number][0];
+type Diagram = {
+  kind: string;
+  title: string;
+  nodes: { id: string; label: string; level: number }[];
+  edges: { source: string; target: string; label: string }[];
+};
+const designSections = [
+  ["interfaces", "Interfaces and inputs"], ["data", "Data and storage"], ["rules", "Business rules and processing"],
+  ["reliability", "Errors, security and operations"], ["verification", "Verification plan"],
+] as const;
 type Entry = {
   artifact: Record<string, unknown> & { files?: Record<string, string>;
-    file_plan?: { path: string; purpose: string }[] };
+    file_plan?: { path: string; purpose: string }[];
+    details?: Record<typeof designSections[number][0], string>;
+    coverage?: { requirement: string; approach: string; files: string[] }[];
+    diagrams?: Diagram[] };
   mode: string;
   origin?: string;
   status: string;
@@ -24,6 +37,7 @@ type Entry = {
 type Workflow = {
   revision: number;
   blockers: string[];
+  design_scope?: { documents: string[]; requirements: { ref: string; text: string }[]; warning: string | null };
   stages: Partial<Record<Stage, Entry>>;
   export_warning?: string;
   publications: { number: number; mode: string; status: string; draft: boolean; branch: string; url?: string }[];
@@ -47,29 +61,30 @@ function wrapText(value: string, maxChars: number, maxLines = 2) {
   return lines;
 }
 
-function ArchitectureDiagram({ architecture, files, runId }: {
-  architecture: string;
-  files: { path: string; purpose: string }[];
-  runId: string;
-}) {
-  const diagram = useRef<SVGSVGElement>(null);
+function ArchitectureDiagram({ view, runId }: { view: Diagram; runId: string }) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const arrowId = useId();
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
-  const entryPoint = files.find((file) => file.path === "app.py") ?? files[0];
-  const modules = files.filter((file) => file !== entryPoint);
-  const rows = Math.ceil(modules.length / 2);
   const width = 960;
-  const height = 220 + rows * 120;
-  const summary = wrapText(architecture.replace(/\s+/g, " "), 112, 2);
-  const entryPurpose = wrapText(entryPoint.purpose, 92, 2);
+  const nodeWidth = 218;
+  const nodeHeight = 70;
+  const levels = [...new Set(view.nodes.map((node) => node.level))].sort((a, b) => a - b);
+  const height = 188 + (levels.length - 1) * 145;
+  const positions = new Map(levels.flatMap((level, row) => {
+    const nodes = view.nodes.filter((node) => node.level === level);
+    return nodes.map((node, index) => [node.id, {
+      x: width / 2 + (index - (nodes.length - 1) / 2) * 284, y: 86 + row * 145, row,
+    }] as const);
+  }));
 
   async function downloadPng() {
     setDownloading(true);
     setError("");
     let imageUrl: string | undefined;
     try {
-      if (!diagram.current) throw Error("Architecture preview is not available.");
-      const svg = new XMLSerializer().serializeToString(diagram.current);
+      if (!svgRef.current) throw Error("Diagram preview is not available.");
+      const svg = new XMLSerializer().serializeToString(svgRef.current);
       imageUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
       const image = new Image();
       image.src = imageUrl;
@@ -85,7 +100,7 @@ function ArchitectureDiagram({ architecture, files, runId }: {
       const png = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((blob) => blob ? resolve(blob) : reject(Error("PNG export failed.")), "image/png");
       });
-      download(`architecture-${runId}.png`, png);
+      download(`${view.kind}-${runId}.png`, png);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -94,47 +109,95 @@ function ArchitectureDiagram({ architecture, files, runId }: {
     }
   }
 
-  return <div className="architecture-preview">
-    <div className="row">
-      <div>
-        <h4>Architecture diagram</h4>
-        <p>Generated from the design summary and approved file plan.</p>
-      </div>
-      <button type="button" disabled={downloading} onClick={() => void downloadPng()}>
-        {downloading ? "Preparing PNG…" : "Download PNG"}
-      </button>
-    </div>
+  return <details className="architecture-preview">
+    <summary>{view.title}</summary>
+    <button type="button" disabled={downloading} onClick={() => void downloadPng()}>
+      {downloading ? "Preparing PNG…" : "Download PNG"}
+    </button>
     <div className="architecture-image">
-      <svg ref={diagram} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${width} ${height}`}
-        role="img" aria-label="Generated application architecture diagram">
-        <rect width={width} height={height} rx="18" fill="#11151b" />
-        <text x="36" y="46" fill="#e7edf5" fontSize="24" fontWeight="700">Application architecture</text>
-        {summary.map((line, index) =>
-          <text key={index} x="36" y={76 + index * 22} fill="#a0adbd" fontSize="14">{line}</text>)}
-        <rect x="36" y="124" width="888" height="76" rx="12" fill="#243b56" stroke="#4388dc" />
-        <text x="58" y="154" fill="#72aef2" fontSize="11" fontWeight="700" letterSpacing="1">
-          ENTRY POINT
-        </text>
-        <text x="58" y="180" fill="#f3f7fc" fontSize="17" fontWeight="700">{entryPoint.path}</text>
-        {entryPurpose.map((line, index) =>
-          <text key={index} x="300" y={158 + index * 20} fill="#d0dbea" fontSize="13">{line}</text>)}
-        {modules.map((file, index) => {
-          const x = 36 + (index % 2) * 450;
-          const y = 218 + Math.floor(index / 2) * 120;
-          const label = file.path.length > 42 ? `${file.path.slice(0, 41)}…` : file.path;
-          return <g key={file.path}>
-            <rect x={x} y={y} width="438" height="96" rx="12" fill="#1b222c" stroke="#3a485a" />
-            <circle cx={x + 24} cy={y + 25} r="5" fill="#72aef2" />
-            <text x={x + 40} y={y + 30} fill="#e7edf5" fontSize="15" fontWeight="650">{label}</text>
-            {wrapText(file.purpose, 53, 2).map((line, lineIndex) =>
-              <text key={lineIndex} x={x + 22} y={y + 58 + lineIndex * 19}
-                fill="#a0adbd" fontSize="12">{line}</text>)}
+      <svg ref={svgRef} xmlns="http://www.w3.org/2000/svg" width={width} height={height}
+        viewBox={`0 0 ${width} ${height}`} fontFamily="system-ui, sans-serif" role="img" aria-label={view.title}>
+        <rect width={width} height={height} fill="#101820" />
+        <text x="34" y="47" fill="#f1f5f9" fontSize="23" fontWeight="700">{view.title}</text>
+        <defs><marker id={arrowId} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0 0 L8 4 L0 8 Z" fill="#8fc6ff" />
+        </marker></defs>
+        {view.edges.map((edge) => {
+          const from = positions.get(edge.source);
+          const to = positions.get(edge.target);
+          if (!from || !to) return null;
+          const y = from.y + nodeHeight;
+          const mid = (y + to.y) / 2;
+          const adjacent = to.row === from.row + 1;
+          const rail = (from.x + to.x) / 2 < width / 2 ? 34 : width - 34;
+          const line = adjacent ? `M${from.x},${y} C${from.x},${mid} ${to.x},${mid} ${to.x},${to.y - 3}`
+            : `M${from.x},${y} v18 H${rail} V${to.y - 18} H${to.x} V${to.y - 3}`;
+          return <g key={`${edge.source}-${edge.target}`}>
+            <path d={line} fill="none" stroke="#8fc6ff" strokeWidth="1.8" markerEnd={`url(#${arrowId})`} />
+            {edge.label && <text x={adjacent ? (from.x + to.x) / 2 : rail === 34 ? 96 : width - 96}
+              y={adjacent ? mid - 8 : y + 12} textAnchor="middle" fontSize="12" fill="#b9d9f9"
+              stroke="#101820" strokeWidth="4" paintOrder="stroke">{edge.label}</text>}
+          </g>;
+        })}
+        {view.nodes.map((node) => {
+          const position = positions.get(node.id)!;
+          const lines = wrapText(node.label, 24, 3);
+          return <g key={node.id}>
+            <rect x={position.x - nodeWidth / 2} y={position.y} width={nodeWidth} height={nodeHeight}
+              rx="10" fill={position.row === 0 ? "#244461" : "#1b2937"} stroke="#78a5cc" />
+            <text x={position.x} y={position.y + nodeHeight / 2 + 5 - (lines.length - 1) * 9}
+              textAnchor="middle" fill="#f1f5f9" fontSize="15" fontWeight="600">
+              {lines.map((line, index) => <tspan key={index} x={position.x} dy={index === 0 ? 0 : 18}>{line}</tspan>)}
+            </text>
           </g>;
         })}
       </svg>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
-  </div>;
+  </details>;
+}
+
+function TechnicalDesign({ artifact, scope, runId }: { artifact: Entry["artifact"]; scope?: Workflow["design_scope"]; runId: string }) {
+  const requirements = new Map(scope?.requirements.map((item) => [item.ref, item.text]));
+  const files = artifact.file_plan ?? [];
+  const diagrams = artifact.diagrams ?? [];
+  const entryPoint = files.find((file) => file.path === "app.py");
+  const modules = files.filter((file) => file !== entryPoint);
+  const legacyView: Diagram = {
+    kind: "module-plan", title: "Saved module plan",
+    nodes: [{ id: "entry", label: entryPoint?.path ?? "Application", level: 0 },
+      ...(modules.length ? modules.map((file, i) => ({ id: file.path, label: file.path, level: 1 + Math.floor(i / 3) }))
+        : [{ id: "module", label: "Application logic", level: 1 }])],
+    edges: modules.length ? modules.map((file) => ({ source: "entry", target: file.path, label: "" }))
+      : [{ source: "entry", target: "module", label: "" }],
+  };
+  return <>
+    {typeof artifact.architecture === "string" && <p className="design-description">{artifact.architecture}</p>}
+    {artifact.details && <details>
+      <summary>Technical details</summary>
+      {designSections.map(([key, label]) => <div key={key}>
+        <h4>{label}</h4>
+        <p className="design-description">{artifact.details?.[key]}</p>
+      </div>)}
+    </details>}
+    <h4>Architecture diagrams</h4>
+    {diagrams.length ? diagrams.map((view) => <ArchitectureDiagram key={view.kind} view={view} runId={runId} />)
+      : <ArchitectureDiagram view={legacyView} runId={runId} />}
+    {artifact.coverage?.length ? <details>
+      <summary>Requirement design mapping ({artifact.coverage.length})</summary>
+      <ol className="design-coverage">
+        {artifact.coverage.map((row) => <li key={row.requirement}>
+          <strong>{requirements.get(row.requirement) ?? row.requirement}</strong>
+          <p>{row.approach}</p>
+          {row.files.map((file) => <code key={file}>{file}</code>)}
+        </li>)}
+      </ol>
+    </details> : <p>Regenerate this design to add requirement mapping and project diagrams.</p>}
+    {!!files.length && <details>
+      <summary>Python file plan</summary>
+      <ul>{files.map((file) => <li key={file.path}><code>{file.path}</code> · {file.purpose}</li>)}</ul>
+    </details>}
+  </>;
 }
 
 function usePanel<T>(api: Api, path: string) {
@@ -210,13 +273,18 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     {downloadError && <p role="alert" className="error">{downloadError}</p>}
     {deliveryStages.map(([stage, label], index) => {
       const entry = data?.stages[stage];
+      const scope = stage === "design" ? data?.design_scope : undefined;
       const enabled = !blocked && !busy && deliveryStages.slice(0, index)
         .every(([prior]) => data?.stages[prior]?.status === "approved");
       return <article key={stage}>
         <h3>{label}</h3>
         <p>{entry ? entry.status + " · " + (entry.origin === "mock" ? "Simulated" : entry.mode) : "Waiting for generation"}</p>
+        {scope?.warning && <p role="status">{scope.warning}</p>}
+        {!!scope?.requirements.length && <p>
+          {scope.requirements.length} requirements from {scope.documents.join(", ")}
+        </p>}
         <div className="actions">
-          <button disabled={!enabled} onClick={() => void update(stage, "generate")}>
+          <button disabled={!enabled || !!scope?.warning} onClick={() => void update(stage, "generate")}>
             {entry ? "Regenerate" : "Generate"}</button>
           {entry && <>
             <button disabled={!enabled} onClick={() => {
@@ -246,18 +314,9 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
           <button disabled={!enabled}>Save draft</button>
           <button type="button" onClick={() => setEditing(null)}>Cancel</button>
         </form>}
-        {typeof entry?.artifact.architecture === "string" && <p>{entry.artifact.architecture}</p>}
-        {stage === "design" && typeof entry?.artifact.architecture === "string"
-          && Array.isArray(entry.artifact.file_plan) && entry.artifact.file_plan.length > 0
-          && <ArchitectureDiagram
-            architecture={entry.artifact.architecture}
-            files={entry.artifact.file_plan}
-            runId={runId}
-          />}
+        {stage === "design" && entry && <TechnicalDesign artifact={entry.artifact} scope={scope} runId={runId} />}
         {Array.isArray(entry?.artifact.findings) && <ul>{entry.artifact.findings.map((finding, index) =>
           <li key={index}>{String(finding)}</li>)}</ul>}
-        {entry?.artifact.file_plan && <ul>{entry.artifact.file_plan.map((file) =>
-          <li key={file.path}><code>{file.path}</code> · {file.purpose}</li>)}</ul>}
         {Object.entries(entry?.artifact.files ?? {}).map(([name, code]) =>
           <details key={name}><summary>{name}</summary><pre>{code}</pre>
             {entry?.diffs?.[name] && <><h4>New file diff</h4><pre>{entry.diffs[name]}</pre></>}</details>)}
