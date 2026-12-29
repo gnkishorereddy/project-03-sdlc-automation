@@ -72,9 +72,11 @@ class Workbench:
         with self.lock:
             return self.locks.setdefault(project, RLock())
 
-    def create(self, name):
+    def create(self, name, actor=None):
         project = uuid.uuid4().hex
         data = dict(id=project, name=name, created=time.time(), settings={"integration_mode": "mock"})
+        if actor:
+            data["created_by"] = actor
         with self.lock:
             folder = free_folder(self.root, label(name, "project", limit=26))
             write_json(folder / "project.json", data)
@@ -216,7 +218,7 @@ class Workbench:
         sources = sorted((item.id, item.metadata.get("version"), item.metadata.get("content_hash")) for item in chunks)
         return hashlib.sha256(json.dumps(sources).encode()).hexdigest()
 
-    def extraction_job(self, project, request):
+    def extraction_job(self, project, request, actor=None):
         with self.project_lock(project):
             if not self.coordinator(project).store.docs():
                 raise ValueError("Upload a document before extracting requirements.")
@@ -248,7 +250,7 @@ class Workbench:
                     return state
 
             return self._submit_background_job(
-                project, "extraction", extract, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+                project, "extraction", extract, lambda state, elapsed: {"run_id": state["run"]["run_id"]}, actor=actor,
             )
 
     def _saved_extraction(self, project, state):
@@ -271,7 +273,7 @@ class Workbench:
             raise ValueError("The snapshot has no extracted requirements.")
         return state, self._saved_extraction(project, state)
 
-    def continue_job(self, project, run_id, options):
+    def continue_job(self, project, run_id, options, actor=None):
         with self.project_lock(project):
             self._requirement_snapshot(project, run_id, options.revision)
 
@@ -287,10 +289,10 @@ class Workbench:
                     ), existing=state)
 
             return self._submit_background_job(
-                project, "generation", generate, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+                project, "generation", generate, lambda state, elapsed: {"run_id": state["run"]["run_id"]}, actor=actor,
             )
 
-    def requirement_analysis_job(self, project, run_id, revision):
+    def requirement_analysis_job(self, project, run_id, revision, actor=None):
         with self.project_lock(project):
             self._requirement_snapshot(project, run_id, revision)
 
@@ -313,7 +315,7 @@ class Workbench:
                     return state
 
             return self._submit_background_job(
-                project, "analysis", analyze, lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+                project, "analysis", analyze, lambda state, elapsed: {"run_id": state["run"]["run_id"]}, actor=actor,
             )
 
     def _selected_requirements(self, project, state, ids):
@@ -351,6 +353,7 @@ class Workbench:
                      semantic_review={"method": "stale", "criteria": [], "verified_percent": 0})
         state["history"].append({
             "action": f"create_{kind}", "actor": actor, "time": time.time(), "items": [item.id for item in items],
+            "title": items[0].title if len(items) == 1 else None,
         })
         self.save(project, state)
         return state
@@ -381,7 +384,7 @@ class Workbench:
 
         with self.project_lock(project):
             get_selection()
-            return self._submit_background_job(project, "story", generate, lambda state, elapsed: {"run_id": run_id})
+            return self._submit_background_job(project, "story", generate, lambda state, elapsed: {"run_id": run_id}, actor=actor)
 
     def draft_task(self, project, run_id, request):
         with self.project_lock(project):
@@ -402,7 +405,8 @@ class Workbench:
             task = {"id": f"TASK-{len(tasks) + 1:03d}", "title": request.title,
                     "description": request.description, "requirement_ids": request.requirement_ids}
             tasks.append(task)
-            state["history"].append({"action": "create_task", "actor": actor, "time": time.time(), "task_id": task["id"]})
+            state["history"].append({"action": "create_task", "actor": actor, "time": time.time(),
+                                     "task_id": task["id"], "title": task["title"]})
             self.save(project, state)
             return state
 
@@ -435,15 +439,15 @@ class Workbench:
         with self.project_lock(project):
             get_story()
             return self._submit_background_job(project, "story_tests", generate,
-                                               lambda state, elapsed: {"run_id": run_id})
+                                               lambda state, elapsed: {"run_id": run_id}, actor=actor)
 
-    def job(self, project, request):
+    def job(self, project, request, actor=None):
         with self.project_lock(project):
             if not self.coordinator(project).store.docs():
                 raise ValueError("Upload a document to this project before generating a workflow.")
-            return self._submit_job(project, request)
+            return self._submit_job(project, request, actor)
 
-    def _submit_job(self, project, request):
+    def _submit_job(self, project, request, actor=None):
         return self._submit_background_job(
             project,
             "generation",
@@ -452,6 +456,7 @@ class Workbench:
                 lambda stage: progress(stage, 85 if stage == "quality review" else 40),
             ),
             lambda state, elapsed: {"run_id": state["run"]["run_id"]},
+            actor=actor,
         )
 
     def upload_directory(self, project):
@@ -491,7 +496,7 @@ class Workbench:
                 shutil.rmtree(legacy)
             return removed
 
-    def ingest_job(self, project, path, doc_type, name, ocr=None):
+    def ingest_job(self, project, path, doc_type, name, ocr=None, actor=None):
         self.path(project)
         path = Path(path)
 
@@ -528,6 +533,7 @@ class Workbench:
             cleanup=lambda: path.unlink(missing_ok=True),
             document=name,
             doc_type=doc_type,
+            actor=actor,
         )
 
     @staticmethod
@@ -539,13 +545,15 @@ class Workbench:
         return [*folder.glob("activity/*.json"), *folder.glob("jobs/*.json")]
 
     def _submit_background_job(self, project, kind, work, completion, cleanup=None,
-                               document=None, doc_type=None):
+                               document=None, doc_type=None, actor=None):
         self.path(project)
         if not self.capacity.acquire(blocking=False):
             raise ValueError("Job queue is full; retry later")
         job_id = uuid.uuid4().hex
         now = time.time()
         data = dict(id=job_id, kind=kind, status="queued", stage="queued", progress=0, created=now)
+        if actor:
+            data["actor"] = actor
         if kind == "ingestion":
             data.update(
                 document=document,
@@ -618,6 +626,7 @@ class Workbench:
                 )
             finally:
                 try:
+                    data["finished_at"] = time.time()
                     write_json(path, data)
                 finally:
                     try:
@@ -694,7 +703,8 @@ class Workbench:
                 expected = {rid for i in case.covers for rid in owner.criterion_requirement_ids[i]}
                 if set(case.requirement_ids) != expected or set(case.criterion_ids) != {owner.criterion_ids[i] for i in case.covers}:
                     raise ValueError("Test traceability must match its acceptance criteria")
-            state["history"].append(dict(action="edit", actor=actor, comment=comment, time=time.time(),
+            state["history"].append(dict(action="edit", artifact=f"{kind}:{artifact_id}", actor=actor,
+                                          title=artifact.get("title") or artifact.get("text"), comment=comment, time=time.time(),
                                           revision=state["revision"], previous_run=old_run))
             state["run"] = checked.model_dump()
             if state.get("requirements_only"):
@@ -729,7 +739,8 @@ class Workbench:
             if state["revision"] != revision:
                 raise ValueError("Revision conflict")
             key = kind + ":" + artifact_id
-            if key not in state["versions"]:
+            artifact = next((item for item in state["run"].get(kind, []) if item["id"] == artifact_id), None)
+            if artifact is None or key not in state["versions"]:
                 raise FileNotFoundError("Artifact not found")
             impact = self.impact(project, state)
             if decision == "approved":
@@ -737,13 +748,13 @@ class Workbench:
                     raise ValueError("Source changed; regenerate before approving")
                 if kind == "stories":
                     if artifact_id in state.get("selected_story_ids", []):
-                        story = next(item for item in state["run"]["stories"] if item["id"] == artifact_id)
-                        required_ids = story["requirement_ids"]
+                        required_ids = artifact["requirement_ids"]
                     else:
                         required_ids = [item["id"] for item in state["run"]["requirements"]]
                     if not all(self._is_approved(state, "requirements", rid) for rid in required_ids):
                         raise ValueError("Approve the linked requirements before approving stories")
-            event = dict(action=decision, artifact=key, actor=actor, comment=comment, revision=revision,
+            event = dict(action=decision, artifact=key, title=artifact.get("title") or artifact.get("text"),
+                         actor=actor, comment=comment, revision=revision,
                          version=state["versions"][key], time=time.time())
             state["approvals"][key] = event
             state["history"].append(event)
@@ -818,7 +829,8 @@ class Workbench:
                     case.id = f"TC-{n:03d}"
                     n += 1
                     run.test_cases.append(case)
-            state["history"].append(dict(action="regenerate", actor=actor, time=time.time(), previous_run=before))
+            state["history"].append(dict(action="regenerate", actor=actor, time=time.time(), previous_run=before,
+                                         items=sorted(requirement_ids | story_ids | test_case_ids)))
             state["run"] = run.model_dump()
             self.invalidate(state)
             self.save(project, state)

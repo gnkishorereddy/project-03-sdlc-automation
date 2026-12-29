@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { authorizedFetch } from "./auth";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -38,9 +38,19 @@ const searchMethods = [
 ];
 const documentTypes = ["BRD", "PRD", "Test", "Other"];
 const exportKinds = [
-  ["requirements", "Requirements"], ["findings", "Findings"], ["stories", "User stories"],
-  ["test_cases", "Test cases"], ["traceability", "Traceability"],
-];
+  ["requirements", "Requirements"], ["stories", "Stories"], ["tasks", "Tasks"], ["test_cases", "Test cases"],
+] as const;
+
+type HistoryEntry = {
+  id: string;
+  title: string;
+  at?: number;
+  item?: string;
+  detail?: string;
+  actor?: string;
+  note?: string;
+  status?: string;
+};
 
 function useRequest() {
   const [busy, setBusy] = useState(false);
@@ -281,19 +291,51 @@ export function RequirementDetails({ report, analyzed, requirementNumbers }: {
   </>;
 }
 
-export function Exports({ path, runId, run }: { path: string; runId: string; run: unknown }) {
+export function ProjectHistory({ api, base, refreshKey }: ProjectTool & { refreshKey: string }) {
+  const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api<HistoryEntry[]>(base + "/history")
+      .then((result) => { if (active) { setEntries(result); setError(""); } })
+      .catch((reason) => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [api, base, refreshKey]);
+
+  return <section>
+    <h2>Project activity</h2>
+    <RequestError error={error} />
+    {entries === null && !error && <p role="status">Loading activity…</p>}
+    {entries?.length === 0 && <p>No activity yet.</p>}
+    {!!entries?.length && <ol className="activity-list">
+      {entries.map((entry) => <li key={entry.id}>
+        <div className="row">
+          <strong>{entry.title}</strong>
+          {entry.at && <time dateTime={new Date(entry.at * 1000).toISOString()}>
+            {new Date(entry.at * 1000).toLocaleString()}
+          </time>}
+        </div>
+        {entry.item && <p>{entry.item}</p>}
+        {(entry.actor || entry.detail || entry.status) && <small>
+          {[entry.actor, entry.detail, entry.status].filter(Boolean).join(" · ")}
+        </small>}
+        {entry.note && <p>{entry.note}</p>}
+      </li>)}
+    </ol>}
+  </section>;
+}
+
+export function Exports({ path, counts }: { path: string; counts: Record<typeof exportKinds[number][0], number> }) {
   const { busy, error, run: request } = useRequest();
   return <section>
-    <h2>Export workflow snapshot</h2>
-    <p>Downloads contain artifacts from the selected snapshot, including saved edits.</p>
+    <h2>Download CSV files</h2>
     <div className="knowledge-buttons">
-      {exportKinds.map(([kind, label]) => <button type="button" key={kind} disabled={busy}
+      {exportKinds.map(([kind, label]) => <button type="button" key={kind} disabled={busy || counts[kind] === 0}
         onClick={() => void request(async () => {
           const response = await authorizedFetch(path + "/export/" + kind);
           if (!response.ok) throw Error(`Export failed (${response.status})`);
-          download(`${runId}_${kind}.csv`, new Blob([await response.text()], { type: "text/csv;charset=utf-8" }));
+          download(`${kind}.csv`, new Blob([await response.text()], { type: "text/csv;charset=utf-8" }));
         })}>{label} CSV</button>)}
-      <button type="button" onClick={() => downloadJson(`${runId}.json`, run)}>Workflow JSON</button>
     </div>
     <RequestError error={error} />
   </section>;

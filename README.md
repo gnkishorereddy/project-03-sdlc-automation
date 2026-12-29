@@ -146,8 +146,8 @@ $env:SDLC_TEST_DOCKER = "1"
 
 The GitHub Actions workflow runs the app suite and real-container classroom test, checks any
 published bundles in the same restricted runner, builds React and packages the application.
-Live deployment remains separately configured. **Incidents** continues to record manual
-severity, status and the authenticated activity timeline.
+Live deployment remains separately configured. The incidents API records manual severity,
+status and the authenticated activity timeline at `/projects/{project}/incidents`.
 
 ### 3. Complete offline workflow
 
@@ -844,14 +844,15 @@ is intentionally disabled with 409: every publish operation must use the project
   Approve the story before using **Generate tests** on that story.
   Progress appears in the relevant tab for extraction, stories and tasks, and test cases.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
-- **Exports** downloads the selected workflow snapshot as JSON or downloads requirements,
-  findings, stories, test cases and traceability as CSV. Exports include saved edits.
+- **Approvals** groups items waiting for approval, approved items, and rejected items. Approved
+  items show who approved them, when, and any review note.
+- **History** shows project activity across runs, including uploads, extraction, generation, edits,
+  approvals, saved tasks, publications and exports. It uses existing job and review records for older
+  runs. Past activity can appear only when the app saved a record of it.
+- **Exports** downloads requirements, stories, tasks and test cases as CSV from the selected run,
+  including saved edits.
 - **Settings → Reviewer feedback** saves guidance to project-scoped long-term memory for future runs.
-  Existing workflow artifacts also have source inspection under **Traceability and supporting evidence**.
-
-If AI quality review cannot complete, the workbench saves the generated snapshot and marks
-unchecked criteria as **Needs manual review**. Open **AI quality review** in **Approvals** to retry
-the review without regenerating requirements, stories or test cases. Human approval is still required.
+  Requirements and stories have source inspection in their cards.
 
 ### Classroom workflow
 
@@ -865,11 +866,8 @@ the review without regenerating requirements, stories or test cases. Human appro
 3. Review original requirements, stories, acceptance criteria and test cases. Approving a story also
    reviews its displayed acceptance criteria. Edit scalar fields/criteria/steps using the editor;
    server-side Pydantic and reference validation still apply.
-4. Review coverage gaps in **Requirements** and AI quality review in **Approvals**. The traceability
-   matrix is available as a CSV in **Exports**. In mock mode,
-   semantic judgments are explicitly **unverified**. With a real configured LLM, the quality agent
-   checks requirement support and test entailment per criterion. These are model-assisted judgments,
-   not mathematical proofs or executed software tests.
+4. Review coverage gaps in **Requirements**, approve ready items in **Approvals**, and use **History**
+   to see what was generated or reviewed.
 5. Regenerate selected requirements' downstream artifacts, a selected story, or selected test cases.
    Unselected stories/tests are preserved. Source changes require re-extraction in a new run; an old
    source snapshot is never silently rewritten to match the new document.

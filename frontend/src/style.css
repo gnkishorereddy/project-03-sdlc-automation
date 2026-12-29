@@ -295,8 +295,7 @@ main {
 header,
 .row,
 .toolbar,
-.actions,
-.stats {
+.actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -426,6 +425,36 @@ header {
 
 .task-description {
   white-space: pre-wrap;
+}
+
+.activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-list li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.activity-list li:last-child {
+  border-bottom: 0;
+}
+
+.activity-list .row {
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.activity-list time {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.activity-list p {
+  margin: 5px 0;
 }
 
 button.primary {
@@ -668,21 +697,6 @@ th {
 
 tr:hover td {
   background: var(--surface-raised);
-}
-
-.stats {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  margin: 14px 0;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.stats span {
-  padding: 7px 11px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
 }
 
 .badge {

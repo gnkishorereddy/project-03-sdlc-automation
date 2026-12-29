@@ -90,6 +90,12 @@ FR-3: The system must archive invoices after approval.
     assert task.json()["tasks"][0]["requirement_ids"] == selected
     assert task.json()["tasks"][0]["title"] == "Validate and deduplicate invoices"
     assert task.json()["run"]["stories"] == task.json()["run"]["test_cases"] == []
+    exported = client.get(path + "/export/tasks")
+    assert exported.is_success, exported.text
+    task_row, = list(csv.DictReader(io.StringIO(exported.text)))
+    assert task_row["title"] == "Validate and deduplicate invoices"
+    assert task_row["description"] == content["description"]
+    assert task_row["requirement_ids"].split(",") == selected
 
     response = client.post(path + "/stories/jobs", json=selection)
     assert response.status_code == 202, response.text
@@ -119,6 +125,33 @@ FR-3: The system must archive invoices after approval.
     assert {case["story_id"] for case in complete["run"]["test_cases"]} == {story["id"]}
     assert complete["approvals"] == approval.json()["approvals"]
     assert client.post(test_path, json={"revision": complete["revision"]}).status_code == 409
+
+    events = client.get(base + "/history").json()
+    titles = [event["title"] for event in events]
+    assert titles[:2] == ["Test cases added", "Story approved"]
+    assert titles.count("Story added") == titles.count("Document uploaded") == titles.count("Task saved") == 1
+    assert {"Requirements extracted", "Requirement approved", "Requirement rejected", "CSV exported"} <= set(titles)
+    assert events[0]["at"] > 0
+    assert next(event for event in events if event["title"] == "Task saved")["item"] == task_row["title"]
+
+
+def test_project_history_records_document_jobs_and_deletion(client):
+    project = client.post("/projects", json={"name": "Project activity"}).json()["id"]
+    other = client.post("/projects", json={"name": "Other project"}).json()["id"]
+    base = f"/projects/{project}"
+    response = client.post(base + "/documents/jobs", files={"file": ("library.md", b"# Library\n\nThe system must record returns.")})
+    assert response.is_success, response.text
+    job = wait_for_job(client, project, response.json()["id"])
+    assert job["status"] == "completed", job
+    assert client.delete(base + "/documents/library.md").is_success
+
+    events = client.get(base + "/history").json()
+    assert [event["title"] for event in events] == ["Document deleted", "Document uploaded", "Project created"]
+    assert events[0]["item"] == events[1]["item"] == "library.md"
+    assert events[1]["detail"] == "BRD · Version 1"
+    assert events[0]["actor"] == events[1]["actor"] == "teacher"
+    assert [event["title"] for event in client.get(f"/projects/{other}/history").json()] == ["Project created"]
+    assert client.get(base + "/history", headers={"Authorization": ""}).status_code == 401
 
 
 def test_saved_requirements_survive_restart_and_promote_without_extracting(client, monkeypatch):

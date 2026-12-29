@@ -12,9 +12,10 @@ from pydantic import Field
 
 from .agents.base import LLMResponseError
 from .auth import require_user
-from . import delivery, engineering
+from . import activity, delivery, engineering
 from .engineering import GitHubRequest, StageRequest
 from .integrations.factory import IntegrationConfigError
+from .integrations.base import to_csv
 from .models import RequirementAnalysisReport, RunResult, TaskContent, Text, ValidatedModel
 from .persistence import write_json, write_text
 from .storage import safe_path
@@ -113,8 +114,8 @@ def projects():
 
 
 @router.post("")
-def create(req: ProjectReq):
-    return invoke(lambda: service().create(req.name))
+def create(req: ProjectReq, user=Depends(require_user)):
+    return invoke(lambda: service().create(req.name, user["sub"]))
 
 
 @router.get("/{project}/settings")
@@ -123,14 +124,17 @@ def settings(project: str):
 
 
 @router.put("/{project}/settings")
-def update_settings(project: str, req: SettingsReq):
+def update_settings(project: str, req: SettingsReq, user=Depends(require_user)):
     def update():
         bench = service()
         with bench.project_lock(project):
             path = bench.path(project) / "project.json"
             data = bench.read(path)
+            if data["settings"] == req.model_dump():
+                return data
             data["settings"] = req.model_dump()
             write_json(path, data)
+            activity.record(bench, project, "Integration settings updated", actor=user["sub"], detail=req.integration_mode)
             return data
     return invoke(update)
 
@@ -142,7 +146,7 @@ def documents(project: str):
 
 @router.post("/{project}/documents")
 def upload(project: str, file: UploadFile = File(...), doc_type: str = Form("BRD"),
-           ocr: bool | None = Form(None)):
+           ocr: bool | None = Form(None), user=Depends(require_user)):
     def ingest():
         if doc_type not in {"BRD", "PRD", "Test", "Other"}:
             raise ValueError("Invalid document type")
@@ -151,7 +155,10 @@ def upload(project: str, file: UploadFile = File(...), doc_type: str = Form("BRD
             path = _save_upload(file)
             try:
                 count = bench.ingest_document(project, path, doc_type, file.filename, ocr=ocr)
-                return {"chunks": count, "documents": bench.coordinator(project).store.docs()}
+                indexed = bench.coordinator(project).store.docs()
+                activity.record(bench, project, "Document uploaded", item=file.filename, actor=user["sub"],
+                                detail=f"{doc_type} · Version {indexed[file.filename]['version']}")
+                return {"chunks": count, "documents": indexed}
             finally:
                 path.unlink(missing_ok=True)
     return invoke(ingest)
@@ -159,14 +166,14 @@ def upload(project: str, file: UploadFile = File(...), doc_type: str = Form("BRD
 
 @router.post("/{project}/documents/jobs", status_code=202)
 def upload_job(project: str, file: UploadFile = File(...), doc_type: str = Form("BRD"),
-               ocr: bool | None = Form(None)):
+               ocr: bool | None = Form(None), user=Depends(require_user)):
     def submit():
         if doc_type not in {"BRD", "PRD", "Test", "Other"}:
             raise ValueError("Invalid document type")
         path = _save_upload(file)
         try:
             logger.info("Document upload received: %s", file.filename)
-            return service().ingest_job(project, path, doc_type, file.filename, ocr)
+            return service().ingest_job(project, path, doc_type, file.filename, ocr, user["sub"])
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -174,13 +181,20 @@ def upload_job(project: str, file: UploadFile = File(...), doc_type: str = Form(
 
 
 @router.delete("/{project}/documents/{name}")
-def delete_document(project: str, name: str):
-    return invoke(lambda: {"removed_chunks": service().delete_document(project, name)})
+def delete_document(project: str, name: str, user=Depends(require_user)):
+    def remove():
+        bench = service()
+        with bench.project_lock(project):
+            removed = bench.delete_document(project, name)
+            if removed:
+                activity.record(bench, project, "Document deleted", item=name, actor=user["sub"])
+            return {"removed_chunks": removed}
+    return invoke(remove)
 
 
 @router.post("/{project}/jobs")
-def submit(project: str, req: GenerateRequest):
-    return invoke(lambda: service().job(project, req))
+def submit(project: str, req: GenerateRequest, user=Depends(require_user)):
+    return invoke(lambda: service().job(project, req, user["sub"]))
 
 
 @router.get("/{project}/jobs")
@@ -188,19 +202,24 @@ def jobs(project: str):
     return invoke(lambda: [service().read(safe_path(p)) for p in service().job_paths(project)])
 
 
+@router.get("/{project}/history")
+def history(project: str):
+    return invoke(lambda: activity.timeline(service(), project))
+
+
 @router.post("/{project}/requirements/jobs")
-def extract_job(project: str, req: RequirementRequest):
-    return invoke(lambda: service().extraction_job(project, req))
+def extract_job(project: str, req: RequirementRequest, user=Depends(require_user)):
+    return invoke(lambda: service().extraction_job(project, req, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/requirements/analysis/jobs")
-def analysis_job(project: str, run: str, req: SnapshotRevision):
-    return invoke(lambda: service().requirement_analysis_job(project, run, req.revision))
+def analysis_job(project: str, run: str, req: SnapshotRevision, user=Depends(require_user)):
+    return invoke(lambda: service().requirement_analysis_job(project, run, req.revision, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/generate/jobs")
-def continue_job(project: str, run: str, req: GenerateFromRequirementsRequest):
-    return invoke(lambda: service().continue_job(project, run, req))
+def continue_job(project: str, run: str, req: GenerateFromRequirementsRequest, user=Depends(require_user)):
+    return invoke(lambda: service().continue_job(project, run, req, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/stories/jobs", status_code=202)
@@ -209,8 +228,13 @@ def draft_selected_story(project: str, run: str, req: RequirementSelection, user
 
 
 @router.post("/{project}/runs/{run}/tasks/draft")
-def draft_task(project: str, run: str, req: RequirementSelection) -> TaskContent:
-    return invoke(lambda: service().draft_task(project, run, req))
+def draft_task(project: str, run: str, req: RequirementSelection, user=Depends(require_user)) -> TaskContent:
+    def draft():
+        bench = service()
+        result = bench.draft_task(project, run, req)
+        activity.record(bench, project, "Task drafted", item=result.title, actor=user["sub"])
+        return result
+    return invoke(draft)
 
 
 @router.post("/{project}/runs/{run}/tasks", status_code=201)
@@ -239,15 +263,20 @@ def impact(project: str, run: str):
 
 
 @router.get("/{project}/runs/{run}/export/{kind}", response_class=PlainTextResponse)
-def export(project: str, run: str, kind: str):
+def export(project: str, run: str, kind: str, user=Depends(require_user)):
     from .api import format_artifact_csv
 
     def save_export():
         bench = service()
         with bench.project_lock(project):
             state = bench.state(project, run)
-            csv = format_artifact_csv(RunResult.model_validate(state["run"]), kind)
+            if kind == "tasks":
+                csv = to_csv([{"id": task["id"], "title": task["title"], "description": task["description"],
+                               "requirement_ids": ",".join(task["requirement_ids"])} for task in state.get("tasks", [])])
+            else:
+                csv = format_artifact_csv(RunResult.model_validate(state["run"]), kind)
             write_text(safe_path(bench.run_artifact(project, run, "exports") / f"{kind}.csv"), csv)
+            activity.record(bench, project, "CSV exported", actor=user["sub"], item=kind.replace("_", " ").capitalize())
             return csv
 
     return invoke(save_export)
@@ -288,8 +317,13 @@ def reconcile(project: str, run: str, req: ReconcileReq):
 
 
 @router.patch("/{project}")
-def rename_project(project: str, req: ProjectReq):
-    return invoke(lambda: service().rename(project, req.name))
+def rename_project(project: str, req: ProjectReq, user=Depends(require_user)):
+    def rename():
+        bench = service()
+        result = bench.rename(project, req.name)
+        activity.record(bench, project, "Project renamed", actor=user["sub"], item=req.name)
+        return result
+    return invoke(rename)
 
 
 @router.delete("/{project}")
@@ -336,10 +370,11 @@ class FeedbackReq(ValidatedModel):
 
 
 @router.post("/{project}/feedback")
-def feedback(project: str, req: FeedbackReq):
+def feedback(project: str, req: FeedbackReq, user=Depends(require_user)):
     def remember():
         with service().project_lock(project):
             service().coordinator(project).long.remember(req.text, kind="review_feedback")
+            activity.record(service(), project, "Reviewer feedback saved", actor=user["sub"])
             return {"stored": True}
     return invoke(remember)
 

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import { ProtectedRoute, authorizedFetch } from "./auth";
-import { Delivery, Incidents } from "./delivery";
-import { DocumentVersions, Exports, ExtractRequirements, Feedback, RequirementDetails, Search, SourceInspection } from "./knowledge";
+import { Delivery } from "./delivery";
+import { DocumentVersions, Exports, ExtractRequirements, Feedback, ProjectHistory, RequirementDetails, Search, SourceInspection } from "./knowledge";
 import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
 type Task = { id: string; title: string; description: string; requirement_ids: string[] };
@@ -42,19 +42,15 @@ type State = {
     stories: Artifact[];
     test_cases: Artifact[];
     requirement_coverage: { requirements_without_stories?: string[] };
-    coverage: { percent: number };
     [key: string]: unknown;
   };
   revision: number;
   requirements_only?: boolean;
   tasks?: Task[];
   extraction?: { analysis_performed: boolean };
-  approvals: Record<string, { action: string; version: number }>;
+  approvals: Record<string, { action: string; version: number; actor?: string; time?: number; comment?: string }>;
   versions: Record<string, number>;
-  history: unknown[];
   publications: Record<string, unknown>[];
-  semantic_review: Record<string, unknown>;
-  metrics: unknown;
 };
 const tabs = [
   "Documents",
@@ -64,7 +60,6 @@ const tabs = [
   "Approvals",
   "Delivery",
   "Integrations",
-  "Incidents",
   "History",
   "Exports",
   "Settings",
@@ -79,7 +74,7 @@ const workflowJobViews: Partial<Record<string, { tab: Tab; label: string }>> = {
 const fullWorkflowJobView = { tab: "History", label: "Workflow generation" } as const;
 const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
   { tabs: ["Documents", "Requirements", "Stories", "Tests", "Approvals"] },
-  { heading: "Delivery", tabs: ["Delivery", "Integrations", "Incidents"] },
+  { heading: "Delivery", tabs: ["Delivery", "Integrations"] },
   { heading: "Project Management", tabs: ["History", "Exports", "Settings"] },
 ];
 const tabLabels: Record<Tab, string> = {
@@ -93,7 +88,6 @@ const tabLabels: Record<Tab, string> = {
   Exports: "Exports",
   Settings: "Settings",
   Delivery: "Delivery",
-  Incidents: "Incidents",
 };
 const tabIcons: Record<Tab, string> = {
   Documents: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
@@ -106,7 +100,6 @@ const tabIcons: Record<Tab, string> = {
   Exports: "M12 3v12m-4-4 4 4 4-4 M4 15v5h16v-5",
   Settings: "M4 6h5m4 0h7 M4 12h10m4 0h2 M4 18h3m4 0h9 M9 4v4m5 2v4m-7 2v4",
   Delivery: "M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10 M7 5l10 4",
-  Incidents: "M12 3 2 20h20z M12 9v5 M12 17h.01",
 };
 const sidebarMin = 200;
 const sidebarMax = 400;
@@ -114,6 +107,7 @@ const sidebarDefault = 260;
 const clampSidebarWidth = (width: number) => Math.min(sidebarMax, Math.max(sidebarMin, width));
 const artifactKinds = ["requirements", "stories", "test_cases"] as const;
 type ArtifactKind = typeof artifactKinds[number];
+const artifactLabels: Record<ArtifactKind, string> = { requirements: "Requirement", stories: "Story", test_cases: "Test case" };
 const artifactTab: Partial<Record<Tab, ArtifactKind>> = {
   Requirements: "requirements",
   Stories: "stories",
@@ -289,13 +283,15 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [jobs, setJobs] = useState<Job[]>([]);
   const [pendingUploads, setPendingUploads] = useState<Job[]>([]);
   const [clock, setClock] = useState(Date.now());
+  const actor = username;
   const [error, setError] = useState(""),
-    [actor, setActor] = useState("Reviewer"),
     [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<Artifact | null>(null),
-    [impact, setImpact] = useState<{ extraction_stale?: boolean; requirement_ids?: string[] } | null>(null),
+    [impact, setImpact] = useState<{
+      extraction_stale?: boolean; requirement_ids?: string[]; story_ids?: string[]; test_case_ids?: string[];
+    } | null>(null),
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
   const [taskDraft, setTaskDraft] = useState<{ title: string; description: string; revision: number } | null>(null);
@@ -315,12 +311,12 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const workflowJobActive = jobs.some((job) => job.kind !== "ingestion" && isActive(job));
   const pollingIds = jobs.filter(isActive).map((job) => job.id).sort().join(",");
   const ingestionActive = [...pendingUploads, ...jobs].some((job) => job.kind === "ingestion" && isActive(job));
-  const needsManualReview = state?.semantic_review.method === "review_incomplete";
   const uncoveredIds = new Set(state?.requirements_only ? [] : state?.run.requirement_coverage?.requirements_without_stories);
   const requirements = state?.run.requirements ?? [];
   const requirementNumbers = new Map(requirements.map(({ id }, index) => [id, index + 1]));
   const uncoveredRequirements = requirements.filter((requirement) => uncoveredIds.has(requirement.id));
   const staleRequirementIds = new Set(impact?.requirement_ids);
+  const staleArtifactIds = new Set([...(impact?.requirement_ids ?? []), ...(impact?.story_ids ?? []), ...(impact?.test_case_ids ?? [])]);
   const selectedRequirements = requirements.map(({ id }) => id).filter((id) => pickedRequirements.includes(id)
     && !staleRequirementIds.has(id) && state && artifactStatus(state, "requirements", id) === "approved");
   const tasks = state?.tasks ?? [];
@@ -499,16 +495,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     }, false);
   }
   async function decide(kind: ArtifactKind, artifact: Artifact, decision: "approved" | "rejected") {
-    await action(() =>
-      api(runBase + "/decisions", "POST", {
+    await action(async () => {
+      await api(runBase + "/decisions", "POST", {
         kind,
         artifact_id: artifact.id,
         decision,
         revision: state!.revision,
         actor,
         comment,
-      }),
-    );
+      });
+      setComment("");
+    });
   }
   async function upload(form: HTMLFormElement) {
     const options = new FormData(form);
@@ -592,6 +589,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   function artifacts(kind: ArtifactKind) {
     return state?.run[kind] ?? [];
   }
+  const approvalItems = state && tab === "Approvals" ? artifactKinds.flatMap((kind) =>
+    artifacts(kind).map((artifact) => ({
+      kind, artifact, decision: state.approvals[`${kind}:${artifact.id}`],
+      status: staleArtifactIds.has(artifact.id) || (extractionStale && kind === "requirements")
+        ? "stale" : artifactStatus(state, kind, artifact.id),
+    })),
+  ) : [];
   const editor = editing && (
     <section className="editor">
       {kind === "requirements" ? <h3>Edit requirement</h3> : <h2>Edit artifact</h2>}
@@ -752,7 +756,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               </div>
             ))}
           </nav>
-          <small hidden={sidebarCollapsed}>Local JSON storage<br />Offline mock available</small>
         </div>
         {!sidebarCollapsed && <div className="sidebar-resize" role="separator" tabIndex={0}
           aria-label="Resize sidebar" aria-orientation="vertical" aria-controls="workbench-sidebar"
@@ -807,17 +810,6 @@ function App({ username, logout }: { username: string; logout: () => void }) {
           </section>
         ) : (
           <>
-            {needsManualReview && tab !== "Approvals" && (
-              <section className="review-notice" role="status">
-                <strong>Needs manual review</strong>
-                <p>{typeof state?.semantic_review.warning === "string"
-                  ? state.semantic_review.warning
-                  : "The generated snapshot is available. Some criteria still need semantic review."}</p>
-                <button type="button" onClick={() => { setEditing(null); setTab("Approvals"); }}>
-                  Open quality review
-                </button>
-              </section>
-            )}
             {jobs.map((job) => {
               if (job.kind === "ingestion" || !(isActive(job) || ["failed", "interrupted"].includes(job.status))) return null;
               const view = workflowJobViews[job.kind ?? ""] ?? fullWorkflowJobView;
@@ -1013,16 +1005,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {state && artifactTab[tab] && (
               <>
                 {kind === "requirements" && <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2>}
-                {kind === "test_cases" && <div className="stats">
-                  <span>Snapshot revision {state.revision}</span>
-                  {!state.requirements_only && <span>
-                    Mapped criterion coverage {state.run.coverage.percent}%
-                  </span>}
-                  <span>{artifacts(kind).length} artifacts</span>
-                </div>}
                 {artifacts(kind).map((a) => {
                   const number = kind === "requirements" ? requirementNumbers.get(a.id) : undefined;
-                  const status = extractionStale && kind === "requirements" ? "stale" : artifactStatus(state, kind, a.id);
+                  const status = staleArtifactIds.has(a.id) || (extractionStale && kind === "requirements")
+                    ? "stale" : artifactStatus(state, kind, a.id);
                   return (
                     <article key={a.id} id={number == null ? undefined : `requirement-${number}`}>
                       <div className="row">
@@ -1034,7 +1020,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           && <span className="badge">Task linked</span>}
                       </div>
                       <small>
-                        {number == null ? `${a.id} · Version ${state.versions[kind + ":" + a.id]}` : `Requirement ${number}`}
+                        {number == null ? a.id : `Requirement ${number}`}
+                        {kind === "stories" && ` · Version ${state.versions[kind + ":" + a.id]}`}
                         {typeof a.category === "string" && ` · ${a.category.replaceAll("_", " ")}`}
                       </small>
                       {kind === "stories" && Array.isArray(a.requirement_ids) && (
@@ -1060,7 +1047,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       {a.expected !== undefined && (
                         <p>Expected: {String(a.expected)}</p>
                       )}
-                      <details>
+                      {kind !== "test_cases" && <details>
                         <summary>{kind === "requirements" ? "Source evidence" : "Traceability and supporting evidence"}</summary>
                         {kind !== "requirements" && <pre>
                           {JSON.stringify(
@@ -1081,7 +1068,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                               label={kind === "requirements" ? (source?.doc ?? "View source") : undefined} />
                           </div>;
                         })}
-                      </details>
+                      </details>}
                       <div className="actions">
                         {kind === "requirements" && <label className="knowledge-checkbox">
                           <input type="checkbox" checked={selectedRequirements.includes(a.id)}
@@ -1102,7 +1089,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           Edit
                         </button>
                         <button
-                          disabled={busy || (extractionStale && kind === "requirements")}
+                          disabled={busy || status === "stale"}
                           onClick={() => void decide(kind, a, "approved")}
                         >
                           Approve
@@ -1156,76 +1143,47 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 ))}
               </section>
             )}
-            {state && tab === "Approvals" && (
-              <section>
-                <details open={needsManualReview || undefined}>
-                  <summary>AI quality review</summary>
-                  <p>
-                    Mock mode marks semantic entailment as unverified. Real
-                    model judgments still require human review.
-                  </p>
-                  {needsManualReview && <p className="review-notice" role="status">
-                    <strong>Needs manual review.</strong> Inspect the saved artifacts or retry AI review.
-                  </p>}
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      void action(() => api(runBase + "/review", "POST"))
-                    }
-                  >
-                    {needsManualReview ? "Retry AI review" : "Review current snapshot"}
-                  </button>
-                  <pre>{JSON.stringify(state.semantic_review, null, 2)}</pre>
-                </details>
-                {(extractionStale || staleRequirementIds.size > 0) && (
-                  <details>
-                    <summary>Source change impact</summary>
-                    <pre>{JSON.stringify(impact, null, 2)}</pre>
-                  </details>
+            {state && tab === "Approvals" && ([
+              { group: "approved", title: "Approved", items: approvalItems.filter(({ status }) => status === "approved") },
+              { group: "pending", title: "Waiting for approval", items: approvalItems.filter(({ status }) => status !== "approved" && status !== "rejected") },
+              { group: "rejected", title: "Rejected", items: approvalItems.filter(({ status }) => status === "rejected") },
+            ].map(({ group, title, items }) => {
+              if (group === "rejected" && !items.length) return null;
+              return <section key={title}>
+                <h2>{title} ({items.length})</h2>
+                {group === "pending" && items.length > 0 && (
+                  <>
+                    <p>Check each item and approve it when it is ready.</p>
+                    <details>
+                      <summary>Add a review note</summary>
+                      <label>Note for your next decision
+                        <input value={comment} onChange={(event) => setComment(event.target.value)} />
+                      </label>
+                    </details>
+                  </>
                 )}
-              </section>
-            )}
-            {state && tab === "Approvals" && (
-              <section>
-                <h2>Review queue</h2>
-                <label>
-                  Reviewer
-                  <input
-                    value={actor}
-                    onChange={(e) => setActor(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Review note
-                  <textarea
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                  />
-                </label>
-                {artifactKinds.flatMap((k) =>
-                  artifacts(k).map((a) => {
-                    const status = extractionStale && k === "requirements" ? "stale" : artifactStatus(state, k, a.id);
-                    return (
-                      <article key={k + a.id}>
-                        <strong>
-                          {k}: {String(a.title || a.text)}
-                        </strong>
-                        <p className={`status-text status-${status}`}>
-                          {status}
-                        </p>
-                        <button disabled={busy || (extractionStale && k === "requirements")}
-                          onClick={() => void decide(k, a, "approved")}>
-                          Approve current version
-                        </button>
-                        <button onClick={() => void decide(k, a, "rejected")}>
-                          Reject
-                        </button>
-                      </article>
-                    );
-                  }),
-                )}
-              </section>
-            )}
+                {items.length === 0 && <p>{group === "pending" ? "Nothing is waiting for approval." : "Nothing has been approved yet."}</p>}
+                {items.map(({ kind, artifact, status, decision }) => (
+                  <article key={kind + artifact.id}>
+                    <small>{artifactLabels[kind]}</small>
+                    <h3>{String(artifact.title || artifact.text)}</h3>
+                    {status === "approved" ? (
+                      <>
+                        {decision?.actor && <small>Approved by {decision.actor}{decision.time ? ` (${new Date(decision.time * 1000).toLocaleString()})` : ""}</small>}
+                        {decision?.comment && <p>{decision.comment}</p>}
+                      </>
+                    ) : status === "stale" ? (
+                      <p>Source document changed. Extract requirements again before approving.</p>
+                    ) : (
+                      <div className="actions">
+                        <button disabled={busy} onClick={() => void decide(kind, artifact, "approved")}>Approve</button>
+                        {status !== "rejected" && <button disabled={busy} onClick={() => void decide(kind, artifact, "rejected")}>Reject</button>}
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </section>;
+            }))}
             {state && tab === "Integrations" && (
               <section>
                 <h2>Publish approved artifacts</h2>
@@ -1274,11 +1232,13 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 ))}
               </section>
             )}
-            {tab === "History" && runs.length === 0 && <section>No saved runs yet.</section>}
+            {tab === "History" && <ProjectHistory key={base} api={api} base={base}
+              refreshKey={jobs.filter((job) => !isActive(job)).map((job) => job.id + job.status).join(",")} />}
             {tab === "History" && runs.length > 1 && (
-              <section>
+              <section><details>
+                <summary>Open a saved run</summary>
                 <label>
-                  Saved run
+                  Choose a run for the workbench
                   <select value={runId} onChange={(event) => selectRun(event.target.value)}>
                     <option value="" disabled>Choose a saved run</option>
                     {[...runs].reverse().map((run) => (
@@ -1289,30 +1249,16 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                     ))}
                   </select>
                 </label>
-              </section>
-            )}
-            {state && tab === "History" && (
-              <section>
-                <h2>Workflow metrics</h2>
-                <pre>{JSON.stringify(state.metrics, null, 2)}</pre>
-                <h2>Approval and artifact history</h2>
-                {state.history.map((event, i) => (
-                  <details key={i}>
-                    <summary>
-                      Event {i + 1}:{" "}
-                      {String((event as Record<string, unknown>).action)}
-                    </summary>
-                    <pre>{JSON.stringify(event, null, 2)}</pre>
-                  </details>
-                ))}
-              </section>
+              </details></section>
             )}
             {state && state.run.run_id === runId && tab === "Exports" &&
-              <Exports key={runBase} path={runBase} runId={state.run.run_id} run={state.run} />}
+              <Exports key={runBase} path={runBase} counts={{
+                requirements: state.run.requirements.length, stories: state.run.stories.length,
+                tasks: tasks.length, test_cases: state.run.test_cases.length,
+              }} />}
             {tab === "Delivery" && (runId
               ? <Delivery key={runBase} api={api} path={runBase + "/delivery"} runId={runId} />
               : <section>Generate a workflow from Requirements to start delivery.</section>)}
-            {tab === "Incidents" && <Incidents key={base} api={api} path={base + "/incidents"} />}
             {tab === "Settings" && <Feedback key={base} api={api} base={base} />}
             {tab === "Settings" && (
               <section>
@@ -1346,7 +1292,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                 </button>
                 <p>
                   Signed in as <strong>{username}</strong>. Everyone in this
-                  classroom shares the workspace. Reviewer names are audit labels.
+                  classroom shares the workspace.
                 </p>
                 <p>
                   Set the LLM provider and credentials in .env. Configure models,

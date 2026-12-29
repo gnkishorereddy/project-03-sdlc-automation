@@ -28,14 +28,6 @@ type Workflow = {
   export_warning?: string;
   publications: { number: number; mode: string; status: string; draft: boolean; branch: string; url?: string }[];
 };
-type Incident = {
-  id: string;
-  title: string;
-  status: string;
-  severity: string;
-  history: { actor: string; status: string; note: string; at: number }[];
-};
-
 function wrapText(value: string, maxChars: number, maxLines = 2) {
   const lines: string[] = [];
   for (const word of value.trim().split(/\s+/)) {
@@ -294,49 +286,5 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
         ? <a href={pr.url} target="_blank" rel="noreferrer">PR #{pr.number}</a>
         : "PR #" + pr.number}</p>)}
     </article>
-  </section>;
-}
-
-const stages = ["open", "investigating", "mitigated", "resolved"];
-
-export function Incidents({ api, path }: { api: Api; path: string }) {
-  const { data, busy, error, submit } = usePanel<Incident[]>(api, path);
-  return <section aria-busy={busy}>
-    <h2>Incident log</h2>
-    {error && <p role="alert" className="error">{error}</p>}
-    <form onSubmit={async (event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const fields = new FormData(form);
-      if (await submit(path, "POST", {
-        title: fields.get("title"), severity: fields.get("severity"), details: fields.get("details"),
-      })) form.reset();
-    }}>
-      <label>Title<input name="title" required maxLength={200} /></label>
-      <label>Severity<select name="severity" defaultValue="SEV3">
-        <option>SEV1</option><option>SEV2</option><option>SEV3</option>
-      </select></label>
-      <label>Incident details<textarea name="details" required maxLength={4000} /></label>
-      <button disabled={busy}>Log incident</button>
-    </form>
-    {data?.map((item) => <article key={item.id}>
-      <h3>{item.title}</h3>
-      <p>{item.severity} · {item.status}</p>
-      <ol>{item.history.map((entry, index) => <li key={index}>
-        {new Date(entry.at * 1000).toLocaleString()} · {entry.actor} · {entry.status}
-        <p>{entry.note}</p>
-      </li>)}</ol>
-      {item.status !== "resolved" && <form key={item.status} onSubmit={async (event) => {
-        event.preventDefault();
-        const fields = new FormData(event.currentTarget);
-        await submit(path + "/" + item.id, "PATCH", { status: fields.get("status"), note: fields.get("note") });
-      }}>
-        <label>New status<select name="status">
-          {stages.slice(stages.indexOf(item.status) + 1).map((stage) => <option key={stage}>{stage}</option>)}
-        </select></label>
-        <label>Update note<textarea name="note" required maxLength={4000} /></label>
-        <button disabled={busy}>Update incident</button>
-      </form>}
-    </article>)}
   </section>;
 }
