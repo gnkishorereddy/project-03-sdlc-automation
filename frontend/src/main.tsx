@@ -455,9 +455,11 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   }
   async function create() {
     await action(async () => {
-      const p = await api<Project>("/projects", "POST", { name });
-      setProjects(await api<Project[]>("/projects"));
-      selectProject(p.id);
+      const created = await api<Project>("/projects", "POST", { name });
+      setProjects((items) => [...items, created]);
+      selectProject(created.id);
+      setTab("Documents");
+      setName("");
     }, false);
   }
   function submitJob(path: string, body: Record<string, unknown>, onQueued?: () => void) {
