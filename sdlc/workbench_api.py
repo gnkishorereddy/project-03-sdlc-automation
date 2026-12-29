@@ -71,6 +71,19 @@ class EditReq(ValidatedModel):
     comment: str = ""
 
 
+class TaskEditReq(ValidatedModel):
+    revision: int = Field(strict=True, ge=1)
+    title: Text = Field(max_length=200)
+    description: Text = Field(max_length=4000)
+    comment: str = ""
+
+
+class TaskDecisionReq(ValidatedModel):
+    revision: int = Field(strict=True, ge=1)
+    decision: Literal["approved", "rejected"]
+    comment: str = ""
+
+
 class RegenerateReq(ValidatedModel):
     requirement_ids: list[Text] = Field(default_factory=list)
     story_ids: list[Text] = Field(default_factory=list)
@@ -240,6 +253,26 @@ def draft_task(project: str, run: str, req: RequirementSelection, user=Depends(r
 @router.post("/{project}/runs/{run}/tasks", status_code=201)
 def create_task(project: str, run: str, req: TaskRequest, user=Depends(require_user)):
     return invoke(lambda: service().create_task(project, run, req, user["sub"]))
+
+
+@router.put("/{project}/runs/{run}/tasks/{task}")
+def edit_task(project: str, run: str, task: str, req: TaskEditReq, user=Depends(require_user)):
+    return invoke(lambda: service().update_task(
+        project, run, task, TaskContent(title=req.title, description=req.description),
+        req.revision, user["sub"], req.comment,
+    ))
+
+
+@router.post("/{project}/runs/{run}/tasks/{task}/decisions")
+def decide_task(project: str, run: str, task: str, req: TaskDecisionReq, user=Depends(require_user)):
+    return invoke(lambda: service().decide_task(
+        project, run, task, req.decision, req.revision, user["sub"], req.comment,
+    ))
+
+
+@router.post("/{project}/runs/{run}/tasks/{task}/story/jobs", status_code=202)
+def create_task_story(project: str, run: str, task: str, req: SnapshotRevision, user=Depends(require_user)):
+    return invoke(lambda: service().task_story_job(project, run, task, req.revision, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/stories/{story}/tests/jobs", status_code=202)

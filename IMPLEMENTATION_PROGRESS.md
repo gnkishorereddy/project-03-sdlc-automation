@@ -15,14 +15,17 @@ Implemented sequentially on top of the existing ingestion/RAG pipeline:
 - [x] Delivery architecture diagram preview and client-side PNG export from the technical design file plan.
 - [x] Per-document ingestion jobs with persisted stage events, elapsed time, errors and committed indexing results.
 - [x] BM25 token index built with the committed vector snapshot and reconstructed from it on load.
+- [x] Task cards support edits and review decisions; approved tasks can create linked stories and follow the existing approved-story test workflow.
 - [x] Offline end-to-end project workflow and mocked Jira/TestRail REST contract tests.
 - [x] README, environment configuration and offline agent evaluation command.
 
 ## Latest local verification
 
-- Full pytest suite: **269 passed, 2 skipped**. The focused ingestion/retrieval run also passed:
-  48 tests, including real Markdown parsing, local vector/snapshot commits, ordered ingestion events,
-  successful readiness and preservation of the prior version after a mocked parser failure.
+- Full pytest suite: **298 passed, 2 skipped**. The task workflow is covered end-to-end: task edits,
+  rejection/approval, linked-story creation, mandatory story approval before test generation, and
+  invalidating the linked story/tests when its task is edited.
+- Ingestion/retrieval tests cover real Markdown parsing, local vector/snapshot commits, ordered
+  ingestion events, successful readiness and preservation of the prior version after a mocked parser failure.
 - TypeScript checks and the Vite production build passed; `git diff --check` passed.
 - The new ingestion tests use deterministic offline test embeddings. Jira/TestRail REST behavior
   remains contract-tested with mocked responses; live REST integrations, real Hugging Face model

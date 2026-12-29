@@ -135,6 +135,111 @@ FR-3: The system must archive invoices after approval.
     assert next(event for event in events if event["title"] == "Task saved")["item"] == task_row["title"]
 
 
+def test_task_edit_approval_and_linked_story_test_workflow(client):
+    project = client.post("/projects", json={"name": "Task review workflow"}).json()["id"]
+    base = f"/projects/{project}"
+    assert client.post(
+        base + "/documents",
+        files={"file": ("task-flow.md", b"# Account access\n\nFR-1: The system must validate account recovery requests.")},
+    ).is_success
+    extraction = client.post(base + "/requirements/jobs", json={"mode": "document"}).json()
+    extracted = wait_for_job(client, project, extraction["id"])
+    assert extracted["status"] == "completed", extracted
+    path = base + "/runs/" + extracted["run_id"]
+    state = client.get(path).json()
+    requirement, = state["run"]["requirements"]
+    response = client.post(path + "/decisions", json={
+        "revision": state["revision"], "kind": "requirements", "artifact_id": requirement["id"],
+        "decision": "approved", "actor": "teacher",
+    })
+    assert response.is_success, response.text
+
+    state = response.json()
+    response = client.post(path + "/tasks", json={
+        "revision": state["revision"], "requirement_ids": [requirement["id"]],
+        "title": "Initial task", "description": "Initial task detail.",
+    })
+    assert response.status_code == 201, response.text
+    task = response.json()["tasks"][0]
+    assert task["status"] == "draft" and task["version"] == 1
+
+    state = response.json()
+    edited = client.put(path + f"/tasks/{task['id']}", json={
+        "revision": state["revision"], "title": "Validate recovery request",
+        "description": "Validate required recovery fields and reject invalid requests.",
+    })
+    assert edited.is_success, edited.text
+    task = edited.json()["tasks"][0]
+    assert task["status"] == "draft" and task["version"] == 2
+    assert task["title"] == "Validate recovery request"
+
+    state = edited.json()
+    rejected = client.post(path + f"/tasks/{task['id']}/decisions", json={
+        "revision": state["revision"], "decision": "rejected", "comment": "Revise the description.",
+    })
+    assert rejected.is_success, rejected.text
+    task = rejected.json()["tasks"][0]
+    assert task["status"] == "rejected"
+
+    state = rejected.json()
+    assert client.post(path + f"/tasks/{task['id']}/story/jobs", json={
+        "revision": state["revision"],
+    }).status_code == 409
+    approved = client.post(path + f"/tasks/{task['id']}/decisions", json={
+        "revision": state["revision"], "decision": "approved", "comment": "Looks good.",
+    })
+    assert approved.is_success, approved.text
+
+    state = approved.json()
+    submitted = client.post(path + f"/tasks/{task['id']}/story/jobs", json={
+        "revision": state["revision"],
+    })
+    assert submitted.status_code == 202, submitted.text
+    job = wait_for_job(client, project, submitted.json()["id"])
+    assert job["status"] == "completed", job
+
+    state = client.get(path).json()
+    task = state["tasks"][0]
+    story = next(item for item in state["run"]["stories"] if item["id"] == task["story_id"])
+    assert task["status"] == "approved"
+    assert story["requirement_ids"] == task["requirement_ids"]
+    assert client.post(path + f"/stories/{story['id']}/tests/jobs", json={
+        "revision": state["revision"],
+    }).status_code == 409
+
+    approved_story = client.post(path + "/decisions", json={
+        "revision": state["revision"], "kind": "stories", "artifact_id": story["id"],
+        "decision": "approved", "actor": "teacher",
+    })
+    assert approved_story.is_success, approved_story.text
+    tests_job = client.post(path + f"/stories/{story['id']}/tests/jobs", json={
+        "revision": approved_story.json()["revision"],
+    })
+    assert tests_job.status_code == 202, tests_job.text
+    tests_result = wait_for_job(client, project, tests_job.json()["id"])
+    assert tests_result["status"] == "completed", tests_result
+    complete = client.get(path).json()
+    assert complete["tasks"][0]["story_id"] == story["id"]
+    assert complete["run"]["test_cases"]
+    assert {case["story_id"] for case in complete["run"]["test_cases"]} == {story["id"]}
+
+    edited_again = client.put(path + f"/tasks/{task['id']}", json={
+        "revision": complete["revision"], "title": "Updated recovery task",
+        "description": "Recheck the recovery workflow after requirements are validated.",
+    })
+    assert edited_again.is_success, edited_again.text
+    refreshed = edited_again.json()
+    assert refreshed["tasks"][0]["status"] == "draft"
+    assert "story_id" not in refreshed["tasks"][0]
+    assert not refreshed["run"]["test_cases"]
+    assert refreshed["approvals"].get(f"stories:{story['id']}") is None
+
+    events = client.get(base + "/history").json()
+    assert any(event["title"] == "Task approved" and event["item"] == task["title"] for event in events)
+    assert any(event["title"] == "Task rejected" for event in events)
+    assert any(event["title"] == "Task edited" for event in events)
+
+
 def test_project_history_records_document_jobs_and_deletion(client):
     project = client.post("/projects", json={"name": "Project activity"}).json()["id"]
     other = client.post("/projects", json={"name": "Other project"}).json()["id"]

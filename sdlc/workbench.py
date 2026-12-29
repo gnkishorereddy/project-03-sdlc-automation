@@ -344,7 +344,7 @@ class Workbench:
         return max((int(suffix) for item in items if (suffix := item.id.rsplit("-", 1)[-1]).isdigit()),
                    default=0) + 1
 
-    def _append_generated(self, project, state, run, kind, items, actor):
+    def _append_generated(self, project, state, run, kind, items, actor, *, task_id=None):
         getattr(run, kind).extend(items)
         state["versions"].update({f"{kind}:{item.id}": 1 for item in items})
         run.coverage = compute_coverage(run.stories, run.test_cases)
@@ -355,6 +355,13 @@ class Workbench:
             "action": f"create_{kind}", "actor": actor, "time": time.time(), "items": [item.id for item in items],
             "title": items[0].title if len(items) == 1 else None,
         })
+        if task_id:
+            task = next(item for item in state.get("tasks", []) if item["id"] == task_id)
+            task["story_id"] = items[0].id
+            state["history"].append({
+                "action": "link_task_story", "actor": actor, "time": time.time(),
+                "task_id": task_id, "story_id": items[0].id, "title": task["title"],
+            })
         self.save(project, state)
         return state
 
@@ -402,12 +409,123 @@ class Workbench:
             self._selected_requirements(project, state, request.requirement_ids)
             tasks = state.setdefault("tasks", [])
             task = {"id": f"TASK-{len(tasks) + 1:03d}", "title": request.title,
-                    "description": request.description, "requirement_ids": request.requirement_ids}
+                    "description": request.description, "requirement_ids": request.requirement_ids,
+                    "version": 1, "status": "draft"}
             tasks.append(task)
             state["history"].append({"action": "create_task", "actor": actor, "time": time.time(),
                                      "task_id": task["id"], "title": task["title"]})
             self.save(project, state)
             return state
+
+    def update_task(self, project, run_id, task_id, request, revision, actor, comment=""):
+        with self.project_lock(project):
+            state = self._checked_run(project, run_id, revision)
+            task = next((item for item in state.get("tasks", []) if item["id"] == task_id), None)
+            if task is None:
+                raise FileNotFoundError("Task not found.")
+            previous = task.copy()
+            task.update(title=request.title, description=request.description,
+                        version=task.get("version", 1) + 1, status="draft")
+            task.pop("decision", None)
+            self._invalidate_task_story(state, task)
+            task.pop("story_id", None)
+            state["revision"] += 1
+            state["history"].append({
+                "action": "edit", "artifact": f"tasks:{task_id}", "actor": actor,
+                "title": task["title"], "comment": comment, "time": time.time(),
+                "previous_task": previous,
+            })
+            self.save(project, state)
+            return state
+
+    def decide_task(self, project, run_id, task_id, decision, revision, actor, comment=""):
+        with self.project_lock(project):
+            state = self._checked_run(project, run_id, revision)
+            task = next((item for item in state.get("tasks", []) if item["id"] == task_id), None)
+            if task is None:
+                raise FileNotFoundError("Task not found.")
+            if decision == "approved":
+                self._selected_requirements(project, state, task["requirement_ids"])
+            else:
+                self._invalidate_task_story(state, task)
+            now = time.time()
+            task["status"] = decision
+            task["decision"] = {
+                "action": decision, "actor": actor, "comment": comment,
+                "time": now, "version": task.get("version", 1),
+            }
+            state["revision"] += 1
+            state["history"].append({
+                "action": decision, "artifact": f"tasks:{task_id}", "actor": actor,
+                "title": task["title"], "comment": comment, "time": now,
+            })
+            self.save(project, state)
+            return state
+
+    @staticmethod
+    def _invalidate_task_story(state, task):
+        story_id = task.get("story_id")
+        if not story_id:
+            return
+        key = f"stories:{story_id}"
+        if key in state["versions"]:
+            state["approvals"].pop(key, None)
+            state["versions"][key] += 1
+        run = RunResult.model_validate(state["run"])
+        run.test_cases = [case for case in run.test_cases if case.story_id != story_id]
+        run.coverage = compute_coverage(run.stories, run.test_cases)
+        run.requirement_coverage = compute_requirement_coverage(run.requirements, run.stories, run.test_cases)
+        state["run"] = run.model_dump()
+        state["semantic_review"] = {"method": "stale", "criteria": [], "verified_percent": 0}
+
+    def task_story_job(self, project, run_id, task_id, revision, actor):
+        def get_task():
+            state = self._checked_run(project, run_id, revision)
+            task = next((item for item in state.get("tasks", []) if item["id"] == task_id), None)
+            if task is None:
+                raise FileNotFoundError("Task not found.")
+            if task.get("status", "draft") != "approved":
+                raise ValueError("Approve the task before creating a linked story.")
+            if task.get("story_id"):
+                raise ValueError("This task already has a linked story.")
+            requirements = self._selected_requirements(project, state, task["requirement_ids"])
+            return state, task, requirements
+
+        def generate(progress):
+            with self.project_lock(project):
+                state, task, requirements = get_task()
+                coordinator = self.coordinator(project)
+                agent = UserStoryAgent(coordinator.llm, ShortTermMemory(), coordinator.long)
+                batches = list(requirement_batches(
+                    requirements, coordinator.s.context_char_budget,
+                    agent.tokens, coordinator.s.context_token_budget,
+                ))
+                if len(batches) != 1:
+                    raise ValueError("The task needs a smaller set of related requirements to create one story.")
+                context, labels = requirement_context(requirements)
+                task_context = (
+                    f"Create one user story for the approved task: {task['title']}. "
+                    f"Task details: {task['description']}"
+                )
+                progress("drafting a linked story from the approved task", 40)
+                stories = agent.run(
+                    context, labels, 1, task_context, requirements,
+                    self._next_number(RunResult.model_validate(state["run"]).stories),
+                    combine=True,
+                )
+                if len(stories) != 1 or set(stories[0].requirement_ids) != set(task["requirement_ids"]):
+                    raise ValueError("Could not draft one linked story for this task.")
+                state = self._append_generated(
+                    project, state, RunResult.model_validate(state["run"]), "stories", stories, actor,
+                    task_id=task_id,
+                )
+                return state
+
+        with self.project_lock(project):
+            get_task()
+            return self._submit_background_job(
+                project, "task_story", generate, lambda state, elapsed: {"run_id": run_id}, actor=actor,
+            )
 
     def story_tests_job(self, project, run_id, story_id, revision, actor):
         def get_story():
@@ -418,6 +536,9 @@ class Workbench:
                 raise FileNotFoundError("Story not found.")
             if not self._is_approved(state, "stories", story.id):
                 raise ValueError("Approve the story before generating tests.")
+            if any(task.get("story_id") == story_id and task.get("status") != "approved"
+                   for task in state.get("tasks", [])):
+                raise ValueError("Approve the linked task before generating tests.")
             requirements = self._selected_requirements(project, state, story.requirement_ids)
             if any(case.story_id == story_id for case in run.test_cases):
                 raise ValueError("This story already has test cases.")
@@ -746,6 +867,9 @@ class Workbench:
                 if any(artifact_id in ids for ids in (impact["requirement_ids"], impact["story_ids"], impact["test_case_ids"])):
                     raise ValueError("Source changed; regenerate before approving")
                 if kind == "stories":
+                    if any(task.get("story_id") == artifact_id and task.get("status") != "approved"
+                           for task in state.get("tasks", [])):
+                        raise ValueError("Approve the linked task before approving its story")
                     linked = artifact["requirement_ids"]
                     if not linked or not all(self._is_approved(state, "requirements", rid) for rid in linked):
                         raise ValueError("Approve the linked requirements before approving stories")

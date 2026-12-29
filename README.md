@@ -853,7 +853,9 @@ is intentionally disabled with 409: every publish operation must use the project
   **Add task**. Each item links every selected requirement. The configured LLM drafts a
   shared task title and implementation details for all selected requirements. Mock mode
   composes this draft offline. Review and edit the draft in **Stories & Tasks** before saving.
-  Approve the story before using **Generate tests** on that story.
+  Task cards support editing and approval/rejection. Approve a task to create its linked story;
+  approve that story before generating tests, preserving the existing acceptance-criteria traceability.
+  Editing a task clears its approval and invalidates tests for its linked story.
   Progress appears in the relevant tab for extraction, stories and tasks, and test cases.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Approvals** groups items waiting for approval, approved items, and rejected items. Approved

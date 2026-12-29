@@ -6,7 +6,16 @@ import { Delivery } from "./delivery";
 import { DocumentVersions, Exports, ExtractRequirements, Feedback, ProjectHistory, RequirementDetails, Search, SourceInspection } from "./knowledge";
 import type { RequirementDetailsData } from "./knowledge";
 type Artifact = { id: string; [key: string]: unknown };
-type Task = { id: string; title: string; description: string; requirement_ids: string[] };
+type Task = {
+  id: string;
+  title: string;
+  description: string;
+  requirement_ids: string[];
+  version?: number;
+  status?: "draft" | "approved" | "rejected";
+  decision?: { actor?: string; time?: number; comment?: string };
+  story_id?: string;
+};
 type RunSummary = { run_id: string; query: string; created?: number; requirements_only?: boolean };
 type Job = {
   id: string;
@@ -107,7 +116,10 @@ const sidebarDefault = 260;
 const clampSidebarWidth = (width: number) => Math.min(sidebarMax, Math.max(sidebarMin, width));
 const artifactKinds = ["requirements", "stories", "test_cases"] as const;
 type ArtifactKind = typeof artifactKinds[number];
-const artifactLabels: Record<ArtifactKind, string> = { requirements: "Requirement", stories: "Story", test_cases: "Test case" };
+type ApprovalKind = ArtifactKind | "tasks";
+const artifactLabels: Record<ApprovalKind, string> = {
+  requirements: "Requirement", stories: "Story", test_cases: "Test case", tasks: "Task",
+};
 const artifactTab: Partial<Record<Tab, ArtifactKind>> = {
   Requirements: "requirements",
   Stories: "stories",
@@ -295,6 +307,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
   const [taskDraft, setTaskDraft] = useState<{ title: string; description: string; revision: number } | null>(null);
+  const [taskEditDraft, setTaskEditDraft] = useState<{ id: string; title: string; description: string } | null>(null);
   const [taskActivity, setTaskActivity] = useState<{ runBase: string; label: string } | null>(null);
   const addingTask = taskDraft !== null;
   const context = useRef({ project: "", run: "" });
@@ -331,6 +344,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   useEffect(() => {
     setPickedRequirements([]);
     setTaskDraft(null);
+    setTaskEditDraft(null);
   }, [runBase]);
   useEffect(() => {
     if (!ingestionActive) return;
@@ -509,6 +523,11 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       setComment("");
     });
   }
+  async function decideTask(task: Task, decision: "approved" | "rejected") {
+    await action(() => api(runBase + "/tasks/" + encodeURIComponent(task.id) + "/decisions", "POST", {
+      revision: state!.revision, decision, comment,
+    }));
+  }
   async function upload(form: HTMLFormElement) {
     const options = new FormData(form);
     const files = options.getAll("files").filter((item): item is File => item instanceof File && !!item.name);
@@ -591,13 +610,22 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   function artifacts(kind: ArtifactKind) {
     return state?.run[kind] ?? [];
   }
-  const approvalItems = state && tab === "Approvals" ? artifactKinds.flatMap((kind) =>
-    artifacts(kind).map((artifact) => ({
+  const approvalItems = state && tab === "Approvals" ? [
+    ...artifactKinds.flatMap((kind) =>
+      artifacts(kind).map((artifact) => ({
       kind, artifact, decision: state.approvals[`${kind}:${artifact.id}`],
       status: staleArtifactIds.has(artifact.id) || (extractionStale && kind === "requirements")
         ? "stale" : artifactStatus(state, kind, artifact.id),
+      })),
+    ),
+    ...tasks.map((task) => ({
+      kind: "tasks" as const,
+      artifact: task as Artifact,
+      decision: task.decision,
+      status: task.requirement_ids.some((id) => staleRequirementIds.has(id))
+        ? "stale" : task.status ?? "draft",
     })),
-  ) : [];
+  ] : [];
   const editor = editing && (
     <section className="editor">
       {kind === "requirements" ? <h3>Edit requirement</h3> : <h2>Edit artifact</h2>}
@@ -1135,14 +1163,103 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {tab === "Stories" && tasks.length > 0 && (
               <section>
                 <h2>Tasks</h2>
-                {tasks.map((task) => (
-                  <article key={task.id}>
-                    <h3>{task.title}</h3>
-                    <p className="task-description">{task.description}</p>
-                    <small>{task.requirement_ids.map((id) => requirementNumbers.get(id))
-                      .filter((number) => number != null).map((number) => `Requirement ${number}`).join(" · ")}</small>
+                <p>Approve a task to create its linked story. Approve that story before generating traceable tests.</p>
+                {tasks.map((task) => {
+                  const snapshot = state;
+                  if (!snapshot) return null;
+                  const taskStatus = task.requirement_ids.some((id) => staleRequirementIds.has(id))
+                    ? "stale" : task.status ?? "draft";
+                  const editDraft = taskEditDraft?.id === task.id ? taskEditDraft : null;
+                  const linkedStory = task.story_id
+                    ? snapshot.run.stories.find((story) => story.id === task.story_id)
+                    : undefined;
+                  const linkedStoryStatus = linkedStory
+                    ? artifactStatus(snapshot, "stories", linkedStory.id)
+                    : "draft";
+                  const linkedStoryHasTests = linkedStory
+                    ? snapshot.run.test_cases.some((test) => test.story_id === linkedStory.id)
+                    : false;
+                  return <article key={task.id}>
+                    <div className="row">
+                      <h3>{task.title}</h3>
+                      <span className={`badge status-${taskStatus}`}>{taskStatus}</span>
+                    </div>
+                    <small>{task.id}{task.version ? ` · Version ${task.version}` : ""}</small>
+                    {editDraft ? (
+                      <form onSubmit={(event) => {
+                        event.preventDefault();
+                        const draft = editDraft;
+                        const current = context.current;
+                        void action(async () => {
+                          await api(runBase + "/tasks/" + encodeURIComponent(task.id), "PUT", {
+                            revision: snapshot.revision,
+                            title: draft.title,
+                            description: draft.description,
+                            comment,
+                          });
+                          if (context.current.project === current.project && context.current.run === current.run) {
+                            setTaskEditDraft(null);
+                          }
+                        });
+                      }}>
+                        <label>Task title<input required maxLength={200} value={editDraft.title}
+                          onChange={(event) => setTaskEditDraft({ ...editDraft, title: event.target.value })} /></label>
+                        <label>Task description<textarea required maxLength={4000} rows={4} value={editDraft.description}
+                          onChange={(event) => setTaskEditDraft({ ...editDraft, description: event.target.value })} /></label>
+                        <div className="actions">
+                          <button type="submit" disabled={busy || workflowJobActive}>Save task</button>
+                          <button type="button" disabled={busy} onClick={() => setTaskEditDraft(null)}>Cancel</button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <p className="task-description">{task.description}</p>
+                        <small>{task.requirement_ids.map((id) => requirementNumbers.get(id))
+                          .filter((number) => number != null).map((number) => `Requirement ${number}`).join(" · ")}</small>
+                        {task.decision?.actor && task.status === "approved" &&
+                          <p className="task-decision">Approved by {task.decision.actor}
+                            {task.decision.time ? ` · ${new Date(task.decision.time * 1000).toLocaleString()}` : ""}
+                            {task.decision.comment ? ` · ${task.decision.comment}` : ""}</p>}
+                        <div className="actions">
+                          <button disabled={busy || workflowJobActive} onClick={() => setTaskEditDraft({
+                            id: task.id, title: task.title, description: task.description,
+                          })}>Edit</button>
+                          <button disabled={busy || workflowJobActive || taskStatus === "approved"
+                            || task.requirement_ids.some((id) => staleRequirementIds.has(id))}
+                            onClick={() => void decideTask(task, "approved")}>Approve</button>
+                          <button disabled={busy || workflowJobActive || taskStatus === "rejected"}
+                            onClick={() => void decideTask(task, "rejected")}>Reject</button>
+                          {linkedStory ? (
+                            taskStatus !== "approved"
+                              ? <button type="button" disabled title="Approve the task before continuing">
+                                Approve task first
+                              </button>
+                              : linkedStoryHasTests
+                              ? <button type="button" onClick={() => setTab("Tests")}>View tests</button>
+                              : linkedStoryStatus !== "approved"
+                                ? <button type="button" onClick={() => setTab("Stories")}>Review linked story</button>
+                                : <button type="button" disabled={busy || workflowJobActive}
+                                  onClick={() => submitJob(runBase + "/stories/" + encodeURIComponent(linkedStory.id) + "/tests/jobs",
+                                    { revision: snapshot.revision }, () => setTab("Tests"))}>
+                                  Generate tests
+                                </button>
+                          ) : (
+                            <button type="button" disabled={busy || workflowJobActive || task.status !== "approved"
+                              || task.requirement_ids.some((id) => staleRequirementIds.has(id))}
+                              title={task.status === "approved" ? undefined : "Approve this task before creating its linked story"}
+                              onClick={() => submitJob(runBase + "/tasks/" + encodeURIComponent(task.id) + "/story/jobs",
+                                { revision: snapshot.revision }, () => setTab("Stories"))}>
+                              Create linked story
+                            </button>
+                          )}
+                        </div>
+                        {task.story_id && <small className="task-linked-story">
+                          Linked story: {task.story_id}. Approve it before generating traceable tests.
+                        </small>}
+                      </>
+                    )}
                   </article>
-                ))}
+                })}
               </section>
             )}
             {state && tab === "Approvals" && ([
@@ -1178,8 +1295,12 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       <p>Source document changed. Extract requirements again before approving.</p>
                     ) : (
                       <div className="actions">
-                        <button disabled={busy} onClick={() => void decide(kind, artifact, "approved")}>Approve</button>
-                        {status !== "rejected" && <button disabled={busy} onClick={() => void decide(kind, artifact, "rejected")}>Reject</button>}
+                        <button disabled={busy} onClick={() => kind === "tasks"
+                          ? void decideTask(artifact as Task, "approved")
+                          : void decide(kind, artifact, "approved")}>Approve</button>
+                        {status !== "rejected" && <button disabled={busy} onClick={() => kind === "tasks"
+                          ? void decideTask(artifact as Task, "rejected")
+                          : void decide(kind, artifact, "rejected")}>Reject</button>}
                       </div>
                     )}
                   </article>

@@ -11,11 +11,13 @@ JOB_LABELS = {
     "analysis": ("Requirements analyzed", "Requirement analysis"),
     "story": ("Story added", "Story generation"),
     "story_tests": ("Test cases added", "Test generation"),
+    "task_story": ("Story added for task", "Task story generation"),
     "generation": ("Workflow generated", "Workflow generation"),
 }
-ARTIFACT_LABELS = {"requirements": "Requirement", "stories": "Story", "test_cases": "Test case"}
+ARTIFACT_LABELS = {"requirements": "Requirement", "stories": "Story", "test_cases": "Test case", "tasks": "Task"}
 RUN_LABELS = {
     "create_stories": "Story added", "create_test_cases": "Test cases added", "create_task": "Task saved",
+    "link_task_story": "Task linked to story",
     "regenerate": "Artifacts regenerated", "reconcile": "Publication reconciled",
 }
 
@@ -69,7 +71,7 @@ def timeline(bench, project):
         status = job.get("status")
         if status not in {"completed", "failed", "interrupted"}:
             continue
-        if status == "completed" and kind in {"story", "story_tests"}:
+        if status == "completed" and kind in {"story", "story_tests", "task_story"}:
             continue  # The snapshot records the generated items and their titles.
         completed, operation = JOB_LABELS.get(kind, JOB_LABELS["generation"])
         data = job.get("result") or {}
