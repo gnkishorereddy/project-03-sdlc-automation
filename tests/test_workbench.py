@@ -493,6 +493,11 @@ def test_delivery_approval_workflow_and_github_modes(bench, monkeypatch):
     invalid_design["diagrams"][0]["edges"][0]["target"] = "missing-component"
     with pytest.raises(ValueError, match="existing node"):
         action("design", "edit", invalid_design)
+    invalid_design = deepcopy(design)
+    invalid_design["coverage"][0]["files"] = ["app.py", "../app.py"]
+    with pytest.raises(ValueError, match=r"R1 references '\.\./app\.py'"):
+        action("design", "edit", invalid_design)
+    assert current()["stages"]["design"]["artifact"] == design
     stale = current()["revision"]
     action("design", "approve")
     with pytest.raises(ValueError, match="Delivery changed"):
@@ -727,7 +732,8 @@ def test_technical_design_requires_complete_document_scope(bench, scope):
     assert not engineering.get(value, project, run)["stages"]
 
 
-def test_live_developer_agent_receives_context_and_returns_source(bench, monkeypatch):
+@pytest.mark.parametrize("design_defect", ["missing requirement", "unplanned file"])
+def test_live_developer_agent_receives_context_and_returns_source(bench, monkeypatch, design_defect):
     from sdlc import engineering
     from sdlc.technical_design import mock_design
     from sdlc.workbench_api import StageRequest
@@ -757,8 +763,12 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
             for node in diagram["nodes"]:
                 node["level"] = 0  # Former responses could provide the same level for connected nodes.
             diagram["edges"].append({"source": "Requirement_Records", "target": "APP.PY", "label": "Lookup result"})
+            design["coverage"][0]["files"] = ["`./APP.PY`", "app.py", "accounts", "accounts.py"]
             if design_requests == 1:
-                design["coverage"].pop()
+                if design_defect == "missing requirement":
+                    design["coverage"].pop()
+                else:
+                    design["coverage"][0]["files"].append("invoice_rules.py")
             return json.dumps(design)
         if prompt.startswith("TASK: review"):
             return json.dumps({"findings": []})
@@ -790,6 +800,10 @@ def test_live_developer_agent_receives_context_and_returns_source(bench, monkeyp
     assert "acceptance_criteria" in context["stories"][0] and context["requirements"]
     assert context["upstream_artifacts"]["design"]["file_plan"] == file_plan
     assert design_requests == 2
+    if design_defect == "unplanned file":
+        assert "R1 references 'invoice_rules.py'" in prompts[1]
+        assert "(accounts.py, app.py)" in prompts[1]
+    assert result["stages"]["design"]["artifact"]["coverage"][0]["files"] == ["app.py", "accounts.py"]
     diagram = result["stages"]["design"]["artifact"]["diagrams"][0]
     assert diagram["edges"][-1] == {"source": "2", "target": "1", "label": "Lookup result"}
     assert not any("level" in node for node in diagram["nodes"])

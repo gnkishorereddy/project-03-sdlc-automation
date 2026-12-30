@@ -176,7 +176,9 @@ def format_artifact_csv(run, kind: str):
                  "requirement_ids": ",".join(s.requirement_ids), "criterion_ids": ",".join(s.criterion_ids),
                  "criterion_requirement_ids": json.dumps(s.criterion_requirement_ids)} for s in run.stories]
     elif kind == "test_cases":
-        rows = [{**c.model_dump(), "steps": " > ".join(c.steps), "covers": ",".join(map(str, c.covers)), "sources": ",".join(c.sources),
+        includes_tasks = any(c.task_id for c in run.test_cases)
+        rows = [{**c.model_dump(), "story_id": c.story_id, **({"task_id": c.task_id} if includes_tasks else {}),
+                 "steps": " > ".join(c.steps), "covers": ",".join(map(str, c.covers)), "sources": ",".join(c.sources),
                  "requirement_ids": ",".join(c.requirement_ids), "criterion_ids": ",".join(c.criterion_ids)} for c in run.test_cases]
     elif kind == "requirements":
         rows = [r.model_dump() | {"sources": json.dumps([s.model_dump() for s in r.sources])} for r in run.requirements]

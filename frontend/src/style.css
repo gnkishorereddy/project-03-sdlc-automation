@@ -909,7 +909,7 @@ article > .row h3 {
   font-size: 12px;
 }
 
-.ingestion-stages {
+.progress-steps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 7px 14px;
@@ -918,42 +918,42 @@ article > .row h3 {
   list-style: none;
 }
 
-.ingestion-stages li {
+.progress-steps li {
   color: var(--text-subtle);
   font-size: 12px;
 }
 
-.ingestion-stages li::before {
+.progress-steps li::before {
   content: "○";
   margin-right: 7px;
   color: var(--text-subtle);
 }
 
-.ingestion-stages .stage-completed {
+.progress-steps .stage-completed {
   color: var(--success);
 }
 
-.ingestion-stages .stage-completed::before {
+.progress-steps .stage-completed::before {
   content: "✓";
   color: var(--success);
 }
 
-.ingestion-stages .stage-running {
+.progress-steps .stage-running {
   color: var(--accent);
   font-weight: 650;
 }
 
-.ingestion-stages .stage-running::before {
+.progress-steps .stage-running::before {
   content: "●";
   color: var(--accent);
 }
 
-.ingestion-stages .stage-failed,
+.progress-steps .stage-failed,
 .ingestion-error {
   color: var(--danger);
 }
 
-.ingestion-stages .stage-failed::before {
+.progress-steps .stage-failed::before {
   content: "×";
   color: var(--danger);
 }

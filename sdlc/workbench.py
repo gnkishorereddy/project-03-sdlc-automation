@@ -354,6 +354,7 @@ class Workbench:
         state["history"].append({
             "action": f"create_{kind}", "actor": actor, "time": time.time(), "items": [item.id for item in items],
             "title": items[0].title if len(items) == 1 else None,
+            **({"task_id": items[0].task_id} if kind == "test_cases" and items[0].task_id else {}),
         })
         if task_id:
             task = next(item for item in state.get("tasks", []) if item["id"] == task_id)
@@ -371,6 +372,7 @@ class Workbench:
             return state, self._selected_requirements(project, state, request.requirement_ids)
 
         def generate(progress):
+            progress("checking selected requirements", 10)
             with self.project_lock(project):
                 state, requirements = get_selection()
                 coordinator = self.coordinator(project)
@@ -386,6 +388,7 @@ class Workbench:
                                     self._next_number(run.stories), combine=True)
                 if len(stories) != 1 or set(stories[0].requirement_ids) != set(request.requirement_ids):
                     raise ValueError("Could not draft one story covering the selection. Try a smaller group of related requirements.")
+                progress("saving story", 90)
                 return self._append_generated(project, state, run, "stories", stories, actor)
 
         with self.project_lock(project):
@@ -427,7 +430,7 @@ class Workbench:
             task.update(title=request.title, description=request.description,
                         version=task.get("version", 1) + 1, status="draft")
             task.pop("decision", None)
-            self._invalidate_task_story(state, task)
+            self._invalidate_task_artifacts(state, task)
             task.pop("story_id", None)
             state["revision"] += 1
             state["history"].append({
@@ -447,7 +450,7 @@ class Workbench:
             if decision == "approved":
                 self._selected_requirements(project, state, task["requirement_ids"])
             else:
-                self._invalidate_task_story(state, task)
+                self._invalidate_task_artifacts(state, task)
             now = time.time()
             task["status"] = decision
             task["decision"] = {
@@ -463,20 +466,62 @@ class Workbench:
             return state
 
     @staticmethod
-    def _invalidate_task_story(state, task):
+    def _invalidate_task_artifacts(state, task):
         story_id = task.get("story_id")
-        if not story_id:
-            return
         key = f"stories:{story_id}"
         if key in state["versions"]:
             state["approvals"].pop(key, None)
             state["versions"][key] += 1
         run = RunResult.model_validate(state["run"])
-        run.test_cases = [case for case in run.test_cases if case.story_id != story_id]
+        invalid = {case.id for case in run.test_cases
+                   if case.task_id == task["id"] or (story_id and case.story_id == story_id)}
+        if not story_id and not invalid:
+            return
+        for case_id in invalid:
+            state["approvals"].pop(f"test_cases:{case_id}", None)
+        run.test_cases = [case for case in run.test_cases if case.id not in invalid]
         run.coverage = compute_coverage(run.stories, run.test_cases)
         run.requirement_coverage = compute_requirement_coverage(run.requirements, run.stories, run.test_cases)
         state["run"] = run.model_dump()
         state["semantic_review"] = {"method": "stale", "criteria": [], "verified_percent": 0}
+
+    def _approved_task_requirements(self, project, state, task):
+        if task.get("status") != "approved":
+            raise ValueError("Approve the task before generating or approving its tests.")
+        requirements = {item.id: item for item in self._selected_requirements(project, state, task["requirement_ids"])}
+        return [requirements[rid] for rid in task["requirement_ids"]]
+
+    def task_tests_job(self, project, run_id, task_id, revision, actor):
+        def get_selection():
+            state = self._checked_run(project, run_id, revision)
+            task = next((item for item in state.get("tasks", []) if item["id"] == task_id), None)
+            if task is None:
+                raise FileNotFoundError("Task not found.")
+            requirements = self._approved_task_requirements(project, state, task)
+            run = RunResult.model_validate(state["run"])
+            if any(case.task_id == task_id or (task.get("story_id") and case.story_id == task["story_id"])
+                   for case in run.test_cases):
+                raise ValueError("This task already has test cases.")
+            return state, run, task, requirements
+
+        def generate(progress):
+            progress("checking task and requirements", 10)
+            with self.project_lock(project):
+                state, run, task, requirements = get_selection()
+                coordinator = self.coordinator(project)
+                agent = TestCaseAgent(coordinator.llm, ShortTermMemory(), coordinator.long)
+                progress("drafting tests for the approved task", 40)
+                cases = agent.run_for_task(task, requirements, self._next_number(run.test_cases))
+                if not cases:
+                    raise ValueError("No valid test cases were generated for this task.")
+                progress("saving test cases", 90)
+                return self._append_generated(project, state, run, "test_cases", cases, actor)
+
+        with self.project_lock(project):
+            get_selection()
+            return self._submit_background_job(
+                project, "task_tests", generate, lambda state, elapsed: {"run_id": run_id}, actor=actor,
+            )
 
     def task_story_job(self, project, run_id, task_id, revision, actor):
         def get_task():
@@ -492,6 +537,7 @@ class Workbench:
             return state, task, requirements
 
         def generate(progress):
+            progress("checking approved task", 10)
             with self.project_lock(project):
                 state, task, requirements = get_task()
                 coordinator = self.coordinator(project)
@@ -515,6 +561,7 @@ class Workbench:
                 )
                 if len(stories) != 1 or set(stories[0].requirement_ids) != set(task["requirement_ids"]):
                     raise ValueError("Could not draft one linked story for this task.")
+                progress("saving story", 90)
                 state = self._append_generated(
                     project, state, RunResult.model_validate(state["run"]), "stories", stories, actor,
                     task_id=task_id,
@@ -545,6 +592,7 @@ class Workbench:
             return state, run, story, requirements
 
         def generate(progress):
+            progress("checking story and criteria", 10)
             with self.project_lock(project):
                 state, run, story, requirements = get_story()
                 coordinator = self.coordinator(project)
@@ -554,6 +602,7 @@ class Workbench:
                 cases = agent.run([story], context, self._next_number(run.test_cases))
                 if not cases:
                     raise ValueError("No valid test cases were generated for this story.")
+                progress("saving test cases", 90)
                 return self._append_generated(project, state, run, "test_cases", cases, actor)
 
         with self.project_lock(project):
@@ -671,7 +720,7 @@ class Workbench:
             raise ValueError("Job queue is full; retry later")
         job_id = uuid.uuid4().hex
         now = time.time()
-        data = dict(id=job_id, kind=kind, status="queued", stage="queued", progress=0, created=now)
+        data = dict(id=job_id, kind=kind, status="queued", stage="queued", progress=0, created=now, events=[])
         if actor:
             data["actor"] = actor
         if kind == "ingestion":
@@ -696,46 +745,41 @@ class Workbench:
                     data.update(stage="starting", progress=10)
                 write_json(path, data)
 
-                def progress(stage, value):
+                def record_stage(stage, value):
                     now = time.time()
-                    if kind == "ingestion":
-                        for event in data["events"]:
-                            if event["status"] == "running":
-                                event.update(status="completed", completed_at=now)
+                    elapsed = round(time.perf_counter() - started, 3)
+                    events = data["events"]
+                    if not events or events[-1]["stage"] != stage:
+                        if events and events[-1]["status"] == "running":
+                            events[-1].update(status="completed", completed_at=now)
                         event_status = "completed" if stage == "completed" else "running"
-                        data["events"].append(dict(
-                            stage=stage,
-                            status=event_status,
-                            at=now,
-                            elapsed_seconds=round(time.perf_counter() - started, 3),
-                        ))
+                        events.append(dict(stage=stage, status=event_status, at=now, elapsed_seconds=elapsed))
                     data.update(
                         stage=stage,
                         progress=value,
                         updated=now,
-                        elapsed_seconds=round(time.perf_counter() - started, 3),
+                        elapsed_seconds=elapsed,
                     )
+
+                def progress(stage, value):
+                    record_stage(stage, value)
                     write_json(path, data)
 
                 result = work(progress)
                 elapsed = round(time.perf_counter() - started, 3)
-                data.update(status="completed", stage="completed", progress=100, elapsed_seconds=elapsed)
                 data.update(completion(result, elapsed))
+                record_stage("completed", 100)
+                data.update(status="completed", elapsed_seconds=elapsed)
             except Exception as error:
                 elapsed = round(time.perf_counter() - started, 3)
                 failed_stage = data.get("stage", "starting")
+                now = time.time()
+                events = data["events"]
+                if events and events[-1]["stage"] == failed_stage:
+                    events[-1].update(status="failed", completed_at=now)
+                else:
+                    events.append(dict(stage=failed_stage, status="failed", at=now))
                 if kind == "ingestion":
-                    now = time.time()
-                    failed_event = False
-                    for event in data["events"]:
-                        if event["status"] == "running":
-                            event.update(status="failed", completed_at=now)
-                            failed_event = True
-                    if not failed_event:
-                        if data["events"] and data["events"][-1]["stage"] == failed_stage:
-                            data["events"][-1].update(status="failed", completed_at=now)
-                        else:
-                            data["events"].append(dict(stage=failed_stage, status="failed", at=now))
                     logger.exception("Document ingestion failed during %s: %s", failed_stage, document)
                 data.update(
                     status="failed",
@@ -782,7 +826,9 @@ class Workbench:
                 stale = True
                 changed = [req["id"] for req in state["run"]["requirements"]]
         stories = [s["id"] for s in state["run"]["stories"] if set(s["requirement_ids"]).intersection(changed)]
-        cases = [c["id"] for c in state["run"]["test_cases"] if c["story_id"] in stories]
+        tasks = {task["id"] for task in state.get("tasks", []) if set(task["requirement_ids"]).intersection(changed)}
+        cases = [c["id"] for c in state["run"]["test_cases"]
+                 if c.get("story_id") in stories or c.get("task_id") in tasks]
         return dict(requirement_ids=changed, story_ids=stories, test_case_ids=cases, extraction_stale=stale,
                     note="Changed or deleted source versions invalidate downstream approval; re-extract changed requirements in a new run")
 
@@ -803,6 +849,9 @@ class Workbench:
             # Sources/identities remain server-controlled; original text stays in history.
             if "sources" in payload and payload["sources"] != artifact["sources"]:
                 raise ValueError("Source citations cannot be edited")
+            if kind == "test_cases" and any(payload.get(key, artifact.get(key)) != artifact.get(key)
+                                            for key in ("task_id", "story_id")):
+                raise ValueError("Test case ownership cannot change")
             artifact.update(payload)
             if kind == "stories":
                 previous = next(a for a in old_run[kind] if a["id"] == artifact_id)
@@ -810,16 +859,27 @@ class Workbench:
                     artifact["criterion_ids"] = acceptance_criterion_ids(artifact_id, len(artifact["acceptance_criteria"]))
                     artifact["criterion_requirement_ids"] = [artifact["requirement_ids"][:] for _ in artifact["acceptance_criteria"]]
                 if artifact["acceptance_criteria"] != previous["acceptance_criteria"] or artifact.get("criterion_requirement_ids") != previous.get("criterion_requirement_ids"):
-                    candidate["test_cases"] = [c for c in candidate["test_cases"] if c["story_id"] != artifact_id]
+                    candidate["test_cases"] = [c for c in candidate["test_cases"] if c.get("story_id") != artifact_id]
+            if kind == "requirements":
+                task_ids = {task["id"] for task in state.get("tasks", []) if artifact_id in task["requirement_ids"]}
+                candidate["test_cases"] = [c for c in candidate["test_cases"] if c.get("task_id") not in task_ids]
             checked = RunResult.model_validate(candidate)
             requirements = {r.id for r in checked.requirements}
             stories = {s.id: s for s in checked.stories}
             if any(not s.requirement_ids or not set(s.requirement_ids).issubset(requirements) for s in checked.stories):
                 raise ValueError("Unknown requirement reference")
-            if any(c.story_id not in stories or any(i >= len(stories[c.story_id].acceptance_criteria) for i in c.covers) for c in checked.test_cases):
-                raise ValueError("Invalid test/story mapping")
+            tasks = {task["id"]: task for task in state.get("tasks", [])}
             for case in checked.test_cases:
-                owner = stories[case.story_id]
+                if case.task_id:
+                    task = tasks.get(case.task_id)
+                    ids = task["requirement_ids"] if task else []
+                    if (any(i >= len(ids) for i in case.covers) or case.criterion_ids
+                            or set(case.requirement_ids) != {ids[i] for i in case.covers}):
+                        raise ValueError("Test traceability must match its task requirements")
+                    continue
+                owner = stories.get(case.story_id)
+                if owner is None or any(i >= len(owner.acceptance_criteria) for i in case.covers):
+                    raise ValueError("Invalid test/story mapping")
                 expected = {rid for i in case.covers for rid in owner.criterion_requirement_ids[i]}
                 if set(case.requirement_ids) != expected or set(case.criterion_ids) != {owner.criterion_ids[i] for i in case.covers}:
                     raise ValueError("Test traceability must match its acceptance criteria")
@@ -873,6 +933,11 @@ class Workbench:
                     linked = artifact["requirement_ids"]
                     if not linked or not all(self._is_approved(state, "requirements", rid) for rid in linked):
                         raise ValueError("Approve the linked requirements before approving stories")
+                if kind == "test_cases" and artifact.get("task_id"):
+                    task = next((item for item in state.get("tasks", []) if item["id"] == artifact["task_id"]), None)
+                    if task is None:
+                        raise ValueError("The test case has no matching task.")
+                    self._approved_task_requirements(project, state, task)
             event = dict(action=decision, artifact=key, title=artifact.get("title") or artifact.get("text"),
                          actor=actor, comment=comment, revision=revision,
                          version=state["versions"][key], time=time.time())
@@ -949,6 +1014,20 @@ class Workbench:
                     case.id = f"TC-{n:03d}"
                     n += 1
                     run.test_cases.append(case)
+            for task in state.get("tasks", []):
+                selected = [case for case in run.test_cases if case.id in test_case_ids and case.task_id == task["id"]]
+                if not selected:
+                    continue
+                requirements = self._approved_task_requirements(project, state, task)
+                indexes = {i for case in selected for i in case.covers}
+                generated = TestCaseAgent(coord.llm, ShortTermMemory(), coord.long).run_for_task(
+                    task, requirements, self._next_number(run.test_cases),
+                )
+                replacements = [case for case in generated if set(case.covers).issubset(indexes)]
+                if not replacements:
+                    raise ValueError("No valid replacements for the selected task test cases.")
+                selected_ids = {case.id for case in selected}
+                run.test_cases = [case for case in run.test_cases if case.id not in selected_ids] + replacements
             state["history"].append(dict(action="regenerate", actor=actor, time=time.time(), previous_run=before,
                                          items=sorted(requirement_ids | story_ids | test_case_ids)))
             state["run"] = run.model_dump()
@@ -1028,9 +1107,15 @@ class Workbench:
                 continue
             dependencies = [("requirements", rid) for rid in artifact.requirement_ids]
             if kind == "test_cases":
-                dependencies.append(("stories", artifact.story_id))
+                if artifact.task_id:
+                    task = next((item for item in state.get("tasks", []) if item["id"] == artifact.task_id), None)
+                    if not task or task.get("status") != "approved":
+                        raise ValueError("Approve the upstream task first")
+                    dependencies = [("requirements", rid) for rid in task["requirement_ids"]]
+                else:
+                    dependencies.append(("stories", artifact.story_id))
             if not all(self._is_approved(state, dep_kind, dep_id) for dep_kind, dep_id in dependencies):
-                raise ValueError("Approve upstream requirements and stories first")
+                raise ValueError("Approve upstream requirements and work items first")
             selected.append(artifact)
         return selected
 

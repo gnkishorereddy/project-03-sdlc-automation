@@ -112,7 +112,7 @@ class MockTestRailConnector(Connector):
                 "preconditions": case.preconditions,
                 "steps": case.steps,
                 "expected": case.expected,
-                "story_id": case.story_id,
+                **({"task_id": case.task_id} if case.task_id else {"story_id": case.story_id}),
                 "requirement_ids": case.requirement_ids,
                 "criterion_ids": case.criterion_ids,
             }

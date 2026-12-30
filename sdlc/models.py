@@ -1,7 +1,7 @@
 """Shared domain models and strict schemas for model-generated JSON."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
 Text = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
 Index = Annotated[int, Field(strict=True, ge=0)]
@@ -69,8 +69,7 @@ class UserStory(StoryFields):
         return self
 
 
-class CaseFields(ValidatedModel):
-    story_id: Text
+class CaseContent(ValidatedModel):
     title: Text
     type: Literal["Positive", "Negative", "Boundary", "Security"] = "Positive"
     preconditions: str = ""
@@ -82,9 +81,27 @@ class CaseFields(ValidatedModel):
     criterion_ids: list[Text] = Field(default_factory=list)
 
 
-class TestCase(CaseFields):
+class CaseFields(CaseContent):
+    story_id: Text
+
+
+class TestCase(CaseContent):
     __test__ = False
     id: Text
+    story_id: Text | None = None
+    task_id: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_owner(self):
+        if bool(self.story_id) == bool(self.task_id):
+            raise ValueError("A test case must belong to exactly one story or task")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_owner(self, handler):
+        data = handler(self)
+        data.pop("task_id" if self.story_id else "story_id", None)
+        return data
 
 
 class StoriesResponse(ValidatedModel):
@@ -121,8 +138,8 @@ class RequirementStoriesResponse(ValidatedModel):
     stories: list[RequirementStoryFields]
 
 
-class CasesResponse(ValidatedModel):
-    test_cases: list[CaseFields]
+class TaskCasesResponse(ValidatedModel):
+    test_cases: list[CaseContent]
 
     @model_validator(mode="before")
     @classmethod
@@ -133,6 +150,10 @@ class CasesResponse(ValidatedModel):
             case for case in data["test_cases"]
             if not (isinstance(case, dict) and case.get("covers") == [])
         ]}
+
+
+class CasesResponse(TaskCasesResponse):
+    test_cases: list[CaseFields]
 
 
 class RefinementResponse(ValidatedModel):

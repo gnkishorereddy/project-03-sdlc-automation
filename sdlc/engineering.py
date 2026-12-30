@@ -283,16 +283,15 @@ def _check(stage, payload, criteria, stages, requirements=()):
     if stage == "design":
         detailed = any(key in payload for key in ("details", "coverage", "diagrams"))
         design = (DetailedDesign if detailed else Design).model_validate(payload)
-        artifact = design.model_dump()
-        paths = [file["path"] for file in artifact["file_plan"]]
+        paths = [file.path for file in design.file_plan]
         if (len(paths) != len(set(paths)) or "app.py" not in paths
                 or any(not _python_filename(name) or name.startswith("test_") for name in paths)):
             raise ValueError("Plan unique flat Python modules including app.py. Test filenames belong to Test automation.")
         if isinstance(design, DetailedDesign):
             validate_coverage(design, requirements)
             order = {item["ref"]: index for index, item in enumerate(requirements)}
-            artifact["coverage"].sort(key=lambda row: order[row["requirement"]])
-        return artifact
+            design.coverage.sort(key=lambda row: order[row.requirement])
+        return design.model_dump()
     artifact = SCHEMAS[stage].model_validate(payload).model_dump()
     if stage not in {"development", "tests"}:
         return artifact

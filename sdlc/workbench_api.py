@@ -280,6 +280,11 @@ def draft_story_tests(project: str, run: str, story: str, req: SnapshotRevision,
     return invoke(lambda: service().story_tests_job(project, run, story, req.revision, user["sub"]))
 
 
+@router.post("/{project}/runs/{run}/tasks/{task}/tests/jobs", status_code=202)
+def draft_task_tests(project: str, run: str, task: str, req: SnapshotRevision, user=Depends(require_user)):
+    return invoke(lambda: service().task_tests_job(project, run, task, req.revision, user["sub"]))
+
+
 @router.get("/{project}/runs")
 def runs(project: str):
     return invoke(lambda: service().runs(project))

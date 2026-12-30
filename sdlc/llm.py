@@ -139,7 +139,7 @@ class MockLLM(LLM):
             payload = json.JSONDecoder().raw_decode(prompt.split("INPUT_JSON:", 1)[1].lstrip())[0]
         fn = {"requirements": self._requirements, "analyze_requirements": self._analysis,
               "user_stories": self._stories, "task_draft": self._task_draft,
-              "test_cases": self._tests, "refine": self._refine}[task]
+              "test_cases": self._tests, "task_test_cases": self._task_tests, "refine": self._refine}[task]
         return json.dumps(fn(prompt, payload))
 
     @staticmethod
@@ -312,6 +312,15 @@ class MockLLM(LLM):
             for i in range(len(s["acceptance_criteria"])):
                 cases.append(self._case(s, i, "Verify" if i == 0 else "Reject"))
         return {"test_cases": cases}
+
+    @staticmethod
+    def _task_tests(prompt, payload):
+        return {"test_cases": [
+            {"title": f"Verify {payload['title']} ({i + 1})", "steps": [
+                f"Set up a scenario for: {requirement}", f"Perform the task: {payload['description']}",
+            ], "expected": f"The behavior satisfies: {requirement}", "covers": [i]}
+            for i, requirement in enumerate(payload["requirements"])
+        ]}
 
     def _refine(self, prompt, payload):
         stories = {s["id"]: s for s in payload["stories"]}

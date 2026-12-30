@@ -1,7 +1,7 @@
-from ..models import CaseFields, CasesResponse, TestCase, UserStory
+from ..models import CaseFields, CasesResponse, Requirement, TaskCasesResponse, TestCase, UserStory
 from .base import BaseAgent
-
-from .prompts import TEST_CASE_INSTR as INSTR
+from .prompts import TASK_TEST_CASE_INSTR, TEST_CASE_INSTR
+from .requirements import requirement_context
 
 
 class TestCaseAgent(BaseAgent):
@@ -11,12 +11,30 @@ class TestCaseAgent(BaseAgent):
     def run(self, stories: list[UserStory], context: str, start_index: int = 1) -> list[TestCase]:
         cases = []
         for story in stories:
-            data = self._ask("test_cases", INSTR, context, {"stories": [story.model_dump()]},
+            data = self._ask("test_cases", TEST_CASE_INSTR, context, {"stories": [story.model_dump()]},
                              CasesResponse, recall_query="test case " + story.title)
             for proposal in data.test_cases:
                 case = self.build(proposal, story, start_index + len(cases))
                 if case is not None:
                     cases.append(case)
+        return cases
+
+    def run_for_task(self, task: dict, requirements: list[Requirement], start_index: int = 1) -> list[TestCase]:
+        context, _ = requirement_context(requirements)
+        data = self._ask("task_test_cases", TASK_TEST_CASE_INSTR, context, {
+            "title": task["title"], "description": task["description"],
+            "requirements": [item.text for item in requirements],
+        }, TaskCasesResponse, recall_query="test case " + task["title"])
+        cases = []
+        for proposal in data.test_cases:
+            if any(i >= len(requirements) for i in proposal.covers):
+                continue
+            links = [requirements[i] for i in dict.fromkeys(proposal.covers)]
+            cases.append(TestCase(**(proposal.model_dump() | {
+                "id": f"TC-{start_index + len(cases):03d}", "task_id": task["id"], "criterion_ids": [],
+                "requirement_ids": [item.id for item in links],
+                "sources": list(dict.fromkeys(item.sources[0].chunk_id for item in links)),
+            })))
         return cases
 
     @staticmethod

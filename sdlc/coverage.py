@@ -34,6 +34,8 @@ def validated_test_mappings(stories, cases, lexical_check=True):
         except (ValidationError, TypeError):
             rejected += 1
             continue
+        if case.task_id:
+            continue
         story = by_id.get(case.story_id)
         if (story is None or not case.sources or not set(case.sources).issubset(story.sources)
                 or any(i >= len(story.acceptance_criteria) for i in case.covers)):
@@ -97,6 +99,19 @@ def compute_requirement_coverage(requirements, stories, cases) -> dict:
         for requirement_id in story.criterion_requirement_ids[criterion_index]:
             tests_by_requirement[requirement_id].add(case.id)
             tested_criteria_by_requirement[requirement_id].add(story.criterion_ids[criterion_index])
+    for raw in cases:
+        try:
+            case = TestCase.model_validate(raw)
+        except (ValidationError, TypeError):
+            continue
+        if not case.task_id or not case.sources:
+            continue
+        evidence = _terms(" ".join(case.steps) + " " + case.expected)
+        for rid in case.requirement_ids:
+            requirement = by_id.get(rid)
+            if (requirement and evidence & _terms(requirement.text)
+                    and set(case.sources).intersection(source.chunk_id for source in requirement.sources)):
+                tests_by_requirement[rid].add(case.id)
     rows = []
     for req in requirements:
         criteria = criteria_by_requirement[req.id]

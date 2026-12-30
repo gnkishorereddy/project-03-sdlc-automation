@@ -14,7 +14,9 @@ DELIVERY_PROMPTS = {
               "The file_plan contains 1 to 8 unique flat Python modules with path and purpose, including app.py as "
               "the entry point. For invalid CLI input plan a clear error and a nonzero exit status. Tests are planned separately. "
               "For coverage, return exactly one row per extracted requirement with requirement (its exact ref, such as R1), "
-              "approach (one concise, specific implementation sentence) and files (paths from file_plan). "
+              "approach (one concise, specific implementation sentence) and files. Choose one or more exact path strings "
+              "already in file_plan, each listed once per row. Multiple requirements may reference the same module. "
+              "Do not reference test scripts, data files, or modules absent from file_plan. "
               "Provide 2 to 5 distinct diagram kinds. Include architecture and workflow, and add data, exceptions or deployment "
               "only when relevant. Each diagram has kind, title, nodes [{id,label}] and edges [{source,target,label}]. "
               "Use 2 to 10 short-labeled nodes with unique IDs in logical reading order. Edges use exact existing node IDs "
@@ -82,6 +84,15 @@ TEST_CASE_INSTR = (
     "Every acceptance criterion must be covered by >=1 test; add at least one negative/boundary test per story. "
     "Every test must have a nonempty covers array with valid 0-based criterion indexes for its own story. "
     "Omit a test if it cannot be mapped to a criterion. Steps and expected outcomes must describe the specific criterion."
+)
+
+TASK_TEST_CASE_INSTR = (
+    "Write manual test cases for the task's title and description using its linked requirements. Output JSON: "
+    '{"test_cases":[{"title":"...","type":"Positive|Negative|Boundary|Security",'
+    '"preconditions":"...","steps":["..."],"expected":"...","covers":[0]}]}. '
+    "Map every test to one or more 0-based indexes in the linked requirements array. "
+    "Cover expected behavior and applicable negative and boundary scenarios within the task scope. "
+    "Do not invent business rules, expected outcomes, or test cases outside that scope."
 )
 
 REFINEMENT_INSTR = (

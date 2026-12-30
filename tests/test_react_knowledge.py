@@ -19,6 +19,13 @@ def wait_for_job(client, project, job_id):
     raise AssertionError("Background job did not finish")
 
 
+def assert_completed_steps(job, *stages):
+    assert job["status"] == "completed", job
+    assert [(event["stage"], event["status"]) for event in job["events"]] == [
+        (stage, "completed") for stage in (*stages, "completed")
+    ]
+
+
 def test_selected_requirements_create_one_story_or_task_and_tests_are_separate(client, monkeypatch):
     project = client.post("/projects", json={"name": "Selected work items"}).json()["id"]
     base = f"/projects/{project}"
@@ -31,7 +38,8 @@ FR-3: The system must archive invoices after approval.
     assert client.post(base + "/documents", files={"file": ("invoices.md", document)}).is_success
     submitted = client.post(base + "/requirements/jobs", json={"mode": "document"}).json()
     extracted = wait_for_job(client, project, submitted["id"])
-    assert extracted["status"] == "completed", extracted
+    assert_completed_steps(extracted, "selecting sources", "extracting requirements",
+                           "analyzing requirements", "saving requirements")
     path = base + "/runs/" + extracted["run_id"]
     initial = client.get(path).json()
     requirements = initial["run"]["requirements"]
@@ -97,10 +105,25 @@ FR-3: The system must archive invoices after approval.
     assert task_row["description"] == content["description"]
     assert task_row["requirement_ids"].split(",") == selected
 
+    with monkeypatch.context() as patch:
+        def fail_story(*args, **kwargs):
+            raise RuntimeError("Model unavailable")
+
+        patch.setattr("sdlc.workbench.UserStoryAgent.run", fail_story)
+        response = client.post(path + "/stories/jobs", json=selection)
+        assert response.status_code == 202, response.text
+        failed = wait_for_job(client, project, response.json()["id"])
+        assert failed["status"] == "failed"
+        assert [(event["stage"], event["status"]) for event in failed["events"]] == [
+            ("checking selected requirements", "completed"),
+            ("drafting one story from the selected requirements", "failed"),
+        ]
+
     response = client.post(path + "/stories/jobs", json=selection)
     assert response.status_code == 202, response.text
     generated = wait_for_job(client, project, response.json()["id"])
-    assert generated["status"] == "completed", generated
+    assert_completed_steps(generated, "checking selected requirements",
+                           "drafting one story from the selected requirements", "saving story")
     state = client.get(path).json()
     story, = state["run"]["stories"]
     revision = state["revision"]
@@ -119,7 +142,8 @@ FR-3: The system must archive invoices after approval.
     response = client.post(test_path, json={"revision": revision})
     assert response.status_code == 202, response.text
     tested = wait_for_job(client, project, response.json()["id"])
-    assert tested["status"] == "completed", tested
+    assert_completed_steps(tested, "checking story and criteria", "drafting tests for the approved story",
+                           "saving test cases")
     complete = client.get(path).json()
     assert complete["run"]["test_cases"]
     assert {case["story_id"] for case in complete["run"]["test_cases"]} == {story["id"]}
@@ -196,7 +220,8 @@ def test_task_edit_approval_and_linked_story_test_workflow(client):
     })
     assert submitted.status_code == 202, submitted.text
     job = wait_for_job(client, project, submitted.json()["id"])
-    assert job["status"] == "completed", job
+    assert_completed_steps(job, "checking approved task", "drafting a linked story from the approved task",
+                           "saving story")
 
     state = client.get(path).json()
     task = state["tasks"][0]
@@ -238,6 +263,80 @@ def test_task_edit_approval_and_linked_story_test_workflow(client):
     assert any(event["title"] == "Task approved" and event["item"] == task["title"] for event in events)
     assert any(event["title"] == "Task rejected" for event in events)
     assert any(event["title"] == "Task edited" for event in events)
+
+
+def test_approved_task_generates_direct_test_cases(client, monkeypatch):
+    project = client.post("/projects", json={"name": "Direct task tests"}).json()["id"]
+    base = f"/projects/{project}"
+    document = b"# Invoices\n\nFR-1: The system must reject duplicate invoices."
+    assert client.post(base + "/documents", files={"file": ("billing.md", document)}).is_success
+    submitted = client.post(base + "/requirements/jobs", json={"mode": "document"}).json()
+    path = base + "/runs/" + wait_for_job(client, project, submitted["id"])["run_id"]
+    state = client.get(path).json()
+    requirement, = state["run"]["requirements"]
+
+    def approve(kind, artifact_id, revision):
+        return client.post(path + "/decisions", json={
+            "revision": revision, "kind": kind, "artifact_id": artifact_id,
+            "decision": "approved", "actor": "teacher",
+        })
+
+    assert approve("requirements", requirement["id"], state["revision"]).is_success
+    task_content = {"title": "Detect duplicate invoices", "description": "Reject a repeated invoice number."}
+    created = client.post(path + "/tasks", json={
+        **task_content, "revision": state["revision"], "requirement_ids": [requirement["id"]],
+    })
+    assert created.status_code == 201, created.text
+    state = created.json()
+    task, = state["tasks"]
+    task_path = path + f"/tasks/{task['id']}"
+    endpoint = task_path + "/tests/jobs"
+    assert client.post(endpoint, json={"revision": state["revision"]}).status_code == 409
+    approved = client.post(task_path + "/decisions", json={"decision": "approved", "revision": state["revision"]})
+    assert approved.is_success, approved.text
+    revision = approved.json()["revision"]
+    assert client.post(endpoint, json={"revision": state["revision"]}).status_code == 409
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MockLLM, "_task_tests", staticmethod(lambda prompt, payload: {"test_cases": [{
+            "title": "Outside the task", "steps": ["Check the result"], "expected": "Success", "covers": [99],
+        }]}))
+        response = client.post(endpoint, json={"revision": revision})
+        assert response.status_code == 202, response.text
+        failed = wait_for_job(client, project, response.json()["id"])
+        assert failed["status"] == "failed" and failed["failed_stage"] == "drafting tests for the approved task"
+        assert client.get(path).json()["run"]["test_cases"] == []
+
+    response = client.post(endpoint, json={"revision": revision})
+    assert response.status_code == 202, response.text
+    assert_completed_steps(wait_for_job(client, project, response.json()["id"]),
+                           "checking task and requirements", "drafting tests for the approved task", "saving test cases")
+    state = client.get(path).json()
+    assert state["run"]["stories"] == []
+    case, = state["run"]["test_cases"]
+    assert case["task_id"] == task["id"] and "story_id" not in case
+    assert case["requirement_ids"] == [requirement["id"]]
+    assert case["sources"] == [requirement["sources"][0]["chunk_id"]]
+    assert state["run"]["requirement_coverage"]["traceability"][0]["test_case_ids"] == [case["id"]]
+    assert client.post(endpoint, json={"revision": state["revision"]}).status_code == 409
+    exported, = csv.DictReader(io.StringIO(client.get(path + "/export/test_cases").text))
+    assert exported["task_id"] == task["id"]
+    assert approve("test_cases", case["id"], state["revision"]).is_success
+    published = client.post(path + "/publish", json={"target": "testrail", "mode": "mock"})
+    assert published.is_success and published.json()[0]["status"] == "published"
+
+    regenerated = client.post(path + "/regenerate", json={"test_case_ids": [case["id"]], "actor": "teacher"})
+    assert regenerated.is_success, regenerated.text
+    state = regenerated.json()
+    replacement, = state["run"]["test_cases"]
+    assert replacement["task_id"] == task["id"] and replacement["id"] != case["id"]
+    assert state["approvals"].get(f"test_cases:{case['id']}") is None
+
+    edited = client.put(task_path, json={**task_content, "description": "Compare invoice identifiers.",
+                                        "revision": state["revision"]})
+    assert edited.is_success, edited.text
+    assert edited.json()["run"]["test_cases"] == []
+    assert edited.json()["tasks"][0]["status"] == "draft"
 
 
 def test_project_history_records_document_jobs_and_deletion(client):
@@ -311,7 +410,8 @@ def test_saved_requirements_survive_restart_and_promote_without_extracting(clien
     monkeypatch.setattr(Coordinator, "extract_requirements", must_not_extract)
     analysis = client.post(path + "/requirements/analysis/jobs", json={"revision": edited["revision"]})
     assert analysis.is_success, analysis.text
-    assert wait_for_job(client, project, analysis.json()["id"])["status"] == "completed"
+    assert_completed_steps(wait_for_job(client, project, analysis.json()["id"]),
+                           "analyzing requirements", "saving analysis")
     reviewed = client.get(path).json()
     assert reviewed["extraction"]["analysis_performed"]
     assert reviewed["approvals"] == edited["approvals"]

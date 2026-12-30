@@ -838,14 +838,17 @@ is intentionally disabled with 409: every publish operation must use the project
 
 - **Documents** uploads PDF, DOCX, Markdown, text or Excel files into the selected project.
   Choose a document type and set scanned-PDF OCR to **Enabled** or **Disabled** for that upload.
-  **Disabled** is selected initially. Per-file cards show actual upload/processing stages, elapsed time
-  and errors. Expand **Uploaded documents** to see document types, search readiness, and available actions.
+  **Disabled** is selected initially. Per-file cards show actual processing stages, elapsed time
+  and errors. **Preparing index** covers both vector and keyword indexing.
+  **Uploaded documents** opens after a successful upload and shows document types, search readiness, and available actions.
   **Upload history** shows current and previous uploads when a file has been replaced.
   OCR still requires the server-side Tesseract setup.
   Document search on the same page supports vector, keyword and hybrid retrieval. Expand
   **Source filters** to narrow by document or document type, and **Retrieval options** to
   choose a search method and maximum number of results. Expand individual hits for source metadata.
-- **Requirements** extracts and analyzes requirements in the background. Choose one document
+- **Requirements** extracts and analyzes requirements in the background. Requirements, Stories & Tasks,
+  and Test Cases show their own processing steps. Task drafts can be reviewed before saving.
+  Choose one document
   or **All project documents**, then select **Extract requirements**. Enter an optional query
   to extract from matching passages in the selection. Leave it blank to process complete documents.
   Review the saved requirements, citations and findings. Approve the requirements you want
@@ -853,9 +856,10 @@ is intentionally disabled with 409: every publish operation must use the project
   **Add task**. Each item links every selected requirement. The configured LLM drafts a
   shared task title and implementation details for all selected requirements. Mock mode
   composes this draft offline. Review and edit the draft in **Stories & Tasks** before saving.
-  Task cards support editing and approval/rejection. Approve a task to create its linked story;
-  approve that story before generating tests, preserving the existing acceptance-criteria traceability.
-  Editing a task clears its approval and invalidates tests for its linked story.
+  Approve a task and select **Generate tests** on its card. The test agent uses the task description
+  and its linked requirements. **View tests** opens that task's test cases, including older cases on a linked story.
+  Editing or rejecting a task invalidates its generated tests. Approved story cards can also generate
+  tests from their acceptance criteria.
   Progress appears in the relevant tab for extraction, stories and tasks, and test cases.
   **Extract requirements again** creates a new run and keeps the previous run's approval history.
 - **Approvals** groups items waiting for approval, approved items, and rejected items. Approved
@@ -938,6 +942,7 @@ One backend process is still required. Reviewer names are audit labels, **not au
 - `POST /projects/{id}/search`, `/requirements/extract`: existing synchronous retrieval/extraction APIs.
 - `POST /projects/{id}/requirements/jobs`: extract and optionally analyze into a new requirement-only snapshot.
 - `POST .../runs/{run}/requirements/analysis/jobs`: analyze the saved requirements with the current `revision`.
+- `POST .../runs/{run}/tasks/{task}/tests/jobs`: generate tests for an approved task with the current `revision`.
 - `POST .../runs/{run}/generate/jobs`: continue a requirement-only snapshot with its current `revision` and story/refinement limits.
   The backend checks source versions and the saved scope at submission and again when the job starts.
 - `POST /projects/{id}/jobs`: submit an existing generation request; `GET /jobs` lists progress/results.

@@ -104,8 +104,24 @@ def validate_coverage(design: DetailedDesign, requirements):
         raise ValueError(f"Map every extracted requirement exactly once. Missing: {sorted(expected - linked)}. "
                          f"Unknown: {sorted(linked - expected)}.")
     paths = {file.path for file in design.file_plan}
-    if any(not paths.issuperset(row.files) or len(set(row.files)) != len(row.files) for row in design.coverage):
-        raise ValueError("Requirement mappings must reference distinct files from the file plan")
+    modules = {path.removesuffix(".py"): path for path in paths}
+    invalid = []
+    for row in design.coverage:
+        resolved = []
+        for reference in row.files:
+            name = reference.strip("`").strip().removeprefix("./").lower()
+            path = name if name in paths else modules.get(name)
+            if path is None:
+                invalid.append(f"{row.requirement} references {reference[:80]!r}")
+            else:
+                resolved.append(path)
+        row.files = list(dict.fromkeys(resolved))
+    if invalid:
+        detail = ", ".join(invalid[:6])
+        if len(invalid) > 6:
+            detail += f" and {len(invalid) - 6} more"
+        raise ValueError(f"Unplanned files in requirement mappings ({detail}). "
+                         f"Use only the exact filenames in the file plan ({', '.join(sorted(paths))}).")
     kinds = {diagram.kind for diagram in design.diagrams}
     if not {"architecture", "workflow"} <= kinds or len(kinds) != len(design.diagrams):
         raise ValueError("Include one architecture diagram, one workflow diagram, and optional distinct additional views")

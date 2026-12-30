@@ -74,13 +74,6 @@ const tabs = [
   "Settings",
 ] as const;
 type Tab = typeof tabs[number];
-const workflowJobViews: Partial<Record<string, { tab: Tab; label: string }>> = {
-  extraction: { tab: "Requirements", label: "Requirement extraction" },
-  analysis: { tab: "Requirements", label: "Requirement analysis" },
-  story: { tab: "Stories", label: "Story drafting" },
-  story_tests: { tab: "Tests", label: "Test case generation" },
-};
-const fullWorkflowJobView = { tab: "History", label: "Workflow generation" } as const;
 const tabGroups: { heading?: string; tabs: readonly Tab[] }[] = [
   { tabs: ["Documents", "Requirements", "Stories", "Tests", "Approvals"] },
   { heading: "Delivery", tabs: ["Delivery", "Integrations"] },
@@ -176,18 +169,94 @@ async function uploadApi<T>(path: string, body: FormData): Promise<T> {
   return response.json();
 }
 
-const ingestionStages = [
-  ["uploading", "Uploading document"],
-  ["parsing", "Reading document"],
-  ["chunking", "Splitting into passages"],
-  ["embedding_generation", "Analyzing passages"],
-  ["vector_indexing", "Preparing meaning-based search"],
-  ["bm25_indexing", "Preparing keyword search"],
-  ["completed", "Ready to search"],
-] as const;
+type JobStep = [label: string, ...stages: string[]];
+type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+const ingestionSteps: JobStep[] = [
+  ["Uploading document", "uploading"],
+  ["Reading document", "parsing"],
+  ["Splitting into passages", "chunking"],
+  ["Analyzing passages", "embedding_generation"],
+  ["Preparing index", "vector_indexing", "bm25_indexing"],
+  ["Ready to search", "completed"],
+];
+const workflowJobViews: Partial<Record<string, { tab: Tab; label: string; steps: JobStep[] }>> = {
+  extraction: { tab: "Requirements", label: "Requirement extraction", steps: [
+    ["Choosing documents", "selecting sources"],
+    ["Extracting requirements", "extracting requirements"],
+    ["Analyzing requirements", "analyzing requirements"],
+    ["Saving requirements", "saving requirements"],
+  ] },
+  analysis: { tab: "Requirements", label: "Requirement analysis", steps: [
+    ["Analyzing requirements", "analyzing requirements"],
+    ["Saving analysis", "saving analysis"],
+  ] },
+  story: { tab: "Stories", label: "Story drafting", steps: [
+    ["Checking selected requirements", "checking selected requirements"],
+    ["Drafting story", "drafting one story from the selected requirements"],
+    ["Saving story", "saving story"],
+  ] },
+  task_story: { tab: "Stories", label: "Story drafting", steps: [
+    ["Checking approved task", "checking approved task"],
+    ["Drafting story", "drafting a linked story from the approved task"],
+    ["Saving story", "saving story"],
+  ] },
+  story_tests: { tab: "Tests", label: "Test case generation", steps: [
+    ["Checking story and criteria", "checking story and criteria"],
+    ["Drafting test cases", "drafting tests for the approved story"],
+    ["Saving test cases", "saving test cases"],
+  ] },
+  task_tests: { tab: "Tests", label: "Task test case generation", steps: [
+    ["Checking task and requirements", "checking task and requirements"],
+    ["Drafting test cases", "drafting tests for the approved task"],
+    ["Saving test cases", "saving test cases"],
+  ] },
+};
+const fullWorkflowJobView: { tab: Tab; label: string; steps: JobStep[] } = {
+  tab: "History", label: "Workflow generation", steps: [
+    ["Generating workflow", "extracting requirements, generating and refining artifacts",
+      "generating stories and tests from saved requirements"],
+    ["Reviewing results", "quality review"],
+  ],
+};
+const taskSteps = ["Drafting task", "Reviewing draft", "Saving task"];
 
-function stageLabel(stage: string) {
-  return ingestionStages.find(([key]) => key === stage)?.[1] ?? stage;
+function ProgressSteps({ steps }: { steps: { label: string; status: StepStatus }[] }) {
+  return <ol className="progress-steps">
+    {steps.map(({ label, status }) => (
+      <li className={`stage-${status}`} aria-current={status === "running" ? "step" : undefined} key={label}>
+        {label}{status === "skipped" && " (skipped)"}
+      </li>
+    ))}
+  </ol>;
+}
+
+function jobStage(job: Job) {
+  return job.failed_stage ?? job.stage;
+}
+
+function jobStageLabel(job: Job, steps: JobStep[]) {
+  const stage = jobStage(job);
+  if (stage === "queued") return "Waiting to start";
+  return steps.find(([, ...stages]) => stages.includes(stage))?.[0] ?? stage;
+}
+
+function JobSteps({ job, steps }: { job: Job; steps: JobStep[] }) {
+  const current = steps.findIndex(([, ...stages]) => stages.includes(jobStage(job)));
+  return <ProgressSteps steps={steps.map(([label, ...stages], index) => {
+    const events = job.events?.filter((event) => stages.includes(event.stage)) ?? [];
+    let status: StepStatus = "pending";
+    if (index === current && ["failed", "interrupted"].includes(job.status)) status = "failed";
+    else if (index === current && job.status === "running") status = "running";
+    else if (events.some((event) => event.status === "completed")) status = "completed";
+    else if (index < current && job.events?.length) status = "skipped";
+    return { label, status };
+  })} />;
+}
+
+function TaskSteps({ current }: { current: number }) {
+  return <ProgressSteps steps={taskSteps.map((label, index) => ({
+    label, status: index < current ? "completed" : index === current ? "running" : "pending",
+  }))} />;
 }
 
 function elapsedLabel(job: Job, now: number) {
@@ -294,6 +363,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const [documents, setDocuments] = useState<Record<string, DocumentInfo>>({}),
     [jobs, setJobs] = useState<Job[]>([]);
   const [pendingUploads, setPendingUploads] = useState<Job[]>([]);
+  const [uploadedDocumentsOpen, setUploadedDocumentsOpen] = useState(false);
   const [clock, setClock] = useState(Date.now());
   const actor = username;
   const [error, setError] = useState(""),
@@ -306,9 +376,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     } | null>(null),
     [mode, setMode] = useState("mock");
   const [pickedRequirements, setPickedRequirements] = useState<string[]>([]);
+  const [testSelection, setTestSelection] = useState<{ kind: "story" | "task"; id: string } | null>(null);
   const [taskDraft, setTaskDraft] = useState<{ title: string; description: string; revision: number } | null>(null);
   const [taskEditDraft, setTaskEditDraft] = useState<{ id: string; title: string; description: string } | null>(null);
-  const [taskActivity, setTaskActivity] = useState<{ runBase: string; label: string } | null>(null);
+  const [taskActivity, setTaskActivity] = useState<{ runBase: string; phase: "drafting" | "saving" } | null>(null);
   const addingTask = taskDraft !== null;
   const context = useRef({ project: "", run: "" });
   const snapshotRequest = useRef(0);
@@ -317,6 +388,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   const [editRevision, setEditRevision] = useState(0);
   const base = "/projects/" + project,
     runBase = base + "/runs/" + runId;
+  const taskPhase = taskActivity?.runBase === runBase ? taskActivity.phase : undefined;
   const kind = artifactTab[tab] ?? "stories";
   const selectedProject = projects.find((item) => item.id === project);
   const hasDocuments = Object.keys(documents).length > 0;
@@ -345,6 +417,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     setPickedRequirements([]);
     setTaskDraft(null);
     setTaskEditDraft(null);
+    setTestSelection(null);
   }, [runBase]);
   useEffect(() => {
     if (!ingestionActive) return;
@@ -461,6 +534,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     setRunId("");
     setRuns([]);
     setDocuments({});
+    setUploadedDocumentsOpen(false);
     setJobs([]);
     setPendingUploads([]);
     setState(null);
@@ -487,7 +561,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   }
   function draftTask(revision: number) {
     const current = context.current;
-    setTaskActivity({ runBase, label: "Drafting task" });
+    setTaskActivity({ runBase, phase: "drafting" });
     setTab("Stories");
     void action(async () => {
       const draft = await api<{ title: string; description: string }>(runBase + "/tasks/draft", "POST", {
@@ -535,6 +609,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
     setError("");
     setBusy(true);
     setUploading(true);
+    let uploaded = false;
     const failed: string[] = [];
     async function waitForIngestionJob(id: string) {
       while (true) {
@@ -573,6 +648,8 @@ function App({ username, logout }: { username: string; logout: () => void }) {
           const finished = await waitForIngestionJob(job.id);
           if (finished.status === "failed") {
             failed.push(`${file.name}: ${finished.error ?? "Document ingestion failed."}`);
+          } else {
+            uploaded = true;
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -592,6 +669,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
       }
       try {
         await refresh();
+        if (uploaded && context.current.project === project) setUploadedDocumentsOpen(true);
       } catch (error) {
         failed.push(String(error));
       }
@@ -609,6 +687,35 @@ function App({ username, logout }: { username: string; logout: () => void }) {
   );
   function artifacts(kind: ArtifactKind) {
     return state?.run[kind] ?? [];
+  }
+  const testTask = testSelection?.kind === "task" ? tasks.find(({ id }) => id === testSelection.id) : undefined;
+  const testStory = testSelection?.kind === "story"
+    ? state?.run.stories.find(({ id }) => id === testSelection.id) : undefined;
+  const matchesTaskTest = (item: Artifact, task: Task) => item.task_id === task.id
+    || (!!task.story_id && item.story_id === task.story_id);
+  const shownArtifacts = kind === "test_cases" && testSelection
+    ? artifacts(kind).filter((item) => testSelection.kind === "story" ? item.story_id === testSelection.id
+      : !!testTask && matchesTaskTest(item, testTask)) : artifacts(kind);
+
+  function showTests(kind: "story" | "task", id: string) {
+    setTestSelection({ kind, id });
+    setEditing(null);
+    setTab("Tests");
+  }
+
+  function storyTestAction(snapshot: State, story: Artifact) {
+    if (snapshot.run.test_cases.some((test) => test.story_id === story.id)) {
+      return <button type="button" onClick={() => showTests("story", story.id)}>View tests</button>;
+    }
+    const needsTaskApproval = tasks.some((task) => task.story_id === story.id && task.status !== "approved");
+    const prerequisite = staleArtifactIds.has(story.id) ? "Refresh the source requirements before generating tests."
+      : needsTaskApproval ? "Approve the task before generating tests."
+        : artifactStatus(snapshot, "stories", story.id) !== "approved" ? "Approve the story before generating tests." : undefined;
+    return <button type="button" disabled={busy || workflowJobActive || !!editing || !!prerequisite} title={prerequisite}
+      onClick={() => submitJob(runBase + "/stories/" + encodeURIComponent(story.id) + "/tests/jobs",
+        { revision: snapshot.revision }, () => showTests("story", story.id))}>
+      Generate tests
+    </button>;
   }
   const approvalItems = state && tab === "Approvals" ? [
     ...artifactKinds.flatMap((kind) =>
@@ -772,6 +879,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                     title={sidebarCollapsed ? tabLabels[t] : undefined}
                     onClick={() => {
                       setEditing(null);
+                      if (t === "Tests") setTestSelection(null);
                       setTab(t);
                     }}
                     key={t}
@@ -846,15 +954,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               if (view.tab !== tab) return null;
               return <section key={job.id} aria-live="polite">
                 <strong>{view.label} · {job.status}</strong>
-                <p>{job.failed_stage ?? job.stage}</p>
+                <p>{jobStageLabel(job, view.steps)}</p>
                 <progress aria-label={view.label} value={job.progress} max="100" />
+                <JobSteps job={job} steps={view.steps} />
                 {job.error && <p>{job.error}</p>}
               </section>;
             })}
-            {tab === "Stories" && taskActivity?.runBase === runBase && (
+            {tab === "Stories" && taskPhase === "drafting" && !taskDraft && (
               <section role="status">
-                <strong>{taskActivity.label}…</strong>
-                <progress aria-label={taskActivity.label} />
+                <strong>Drafting task…</strong>
+                <progress aria-label="Drafting task" />
+                <TaskSteps current={0} />
               </section>
             )}
             {tab === "Documents" && (<>
@@ -873,28 +983,17 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                       </span>
                     </div>
                     <p className="ingestion-current">
-                      {job.status === "failed"
-                        ? `Failed during ${stageLabel(job.failed_stage ?? job.stage)}`
-                        : job.status === "queued"
-                          ? "Queued for processing"
-                          : stageLabel(job.stage)}
+                      {jobStageLabel(job, ingestionSteps)}
                       {job.status === "running" && <span className="ingestion-spinner" aria-label="Processing" />}
                     </p>
                     {job.stage === "uploading" && job.status === "running"
                       ? <progress className="indeterminate" max="100" aria-label="Uploading document" />
                       : <progress value={job.progress} max="100" aria-label="Ingestion stages completed" />}
                     <div className="ingestion-progress-label">
-                      <span>{job.progress}% of stages complete</span>
+                      <span>{job.progress}% complete</span>
                       <span>Elapsed {elapsedLabel(job, clock)}</span>
                     </div>
-                    <ol className="ingestion-stages">
-                      {ingestionStages.map(([stage, label]) => {
-                        const event = job.events?.find((item) => item.stage === stage);
-                        const state = event?.status
-                          ?? (job.stage === stage && job.status === "running" ? "running" : "pending");
-                        return <li className={`stage-${state}`} key={stage}>{label}</li>;
-                      })}
-                    </ol>
+                    <JobSteps job={job} steps={ingestionSteps} />
                     {job.error && <p className="ingestion-error" role="alert">{job.error}</p>}
                   </article>
                 ))}
@@ -916,7 +1015,10 @@ function App({ username, logout }: { username: string; logout: () => void }) {
               </section>
               <Search key={base} api={api} base={base} names={Object.keys(documents)} />
               {Object.entries(documents).length > 0 && <section>
-                <details className="document-tool">
+                <details className="document-tool" open={uploadedDocumentsOpen}
+                  onToggle={(event) => {
+                    if (event.target === event.currentTarget) setUploadedDocumentsOpen(event.currentTarget.open);
+                  }}>
                   <summary>Uploaded documents</summary>
                   {Object.entries(documents).map(([name, details]) => (
                     <article className="document-card" key={name}>
@@ -1005,13 +1107,15 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {state && tab === "Stories" && taskDraft && (
               <section>
                 <h2>Task draft</h2>
+                {taskPhase === "saving" && <progress aria-label="Saving task" />}
+                <TaskSteps current={taskPhase === "saving" ? 2 : 1} />
                 {taskSelectionChanged && <p role="status">Requirements or approvals changed. Cancel this draft and create a new one.</p>}
                 <form onSubmit={(event) => {
                   event.preventDefault();
                   if (!canCreateWork || taskSelectionChanged) return;
                   const form = new FormData(event.currentTarget);
                   const current = context.current;
-                  setTaskActivity({ runBase, label: "Saving task" });
+                  setTaskActivity({ runBase, phase: "saving" });
                   void action(async () => {
                     await api(runBase + "/tasks", "POST", {
                       revision: taskDraft.revision, requirement_ids: selectedRequirements,
@@ -1035,12 +1139,19 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {state && artifactTab[tab] && (
               <>
                 {kind === "requirements" && <h2>{requirements.length} {requirements.length === 1 ? "requirement" : "requirements"}</h2>}
-                {artifacts(kind).map((a) => {
+                {kind === "test_cases" && testSelection && <section>
+                  <div className="row">
+                    <h2>Tests for {String(testTask?.title ?? testStory?.title ?? `the selected ${testSelection.kind}`)}</h2>
+                    <button type="button" onClick={() => setTestSelection(null)}>Show all tests</button>
+                  </div>
+                  {!shownArtifacts.length && !workflowJobActive && <p>This {testSelection.kind} has no test cases yet.</p>}
+                </section>}
+                {shownArtifacts.map((a) => {
                   const number = kind === "requirements" ? requirementNumbers.get(a.id) : undefined;
                   const status = staleArtifactIds.has(a.id) || (extractionStale && kind === "requirements")
                     ? "stale" : artifactStatus(state, kind, a.id);
                   return (
-                    <article key={a.id} id={number == null ? undefined : `requirement-${number}`}>
+                    <article key={a.id} id={kind === "stories" ? `story-${a.id}` : number == null ? undefined : `requirement-${number}`}>
                       <div className="row">
                         <h3>{String(a.title || a.text)}</h3>
                         <span className={`badge status-${status}`}>
@@ -1119,25 +1230,20 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                           Edit
                         </button>
                         <button
-                          disabled={busy || status === "stale"}
+                          disabled={busy || status === "stale" || (kind === "stories" && (workflowJobActive || status === "approved"))}
                           onClick={() => void decide(kind, a, "approved")}
                         >
                           Approve
                         </button>
                         <button
+                          disabled={kind === "stories" && (busy || workflowJobActive || status === "rejected")}
                           onClick={() => void decide(kind, a, "rejected")}
                         >
                           Reject
                         </button>
-                        {kind === "stories" && !state.run.test_cases.some((test) => test.story_id === a.id) && (
-                          <button type="button" disabled={busy || workflowJobActive || status !== "approved" || !!editing}
-                            title={status === "approved" ? undefined : "Approve this story before generating tests"}
-                            onClick={() => submitJob(runBase + "/stories/" + encodeURIComponent(a.id) + "/tests/jobs",
-                              { revision: state.revision }, () => setTab("Tests"))}>
-                            Generate tests
-                          </button>
-                        )}
+                        {kind === "stories" && storyTestAction(state, a)}
                         {(kind === "test_cases" || (kind === "stories" && state.run.test_cases.some((test) => test.story_id === a.id))) && <button
+                          disabled={busy || workflowJobActive}
                           onClick={() =>
                             void action(() =>
                               api(runBase + "/regenerate", "POST", {
@@ -1150,7 +1256,7 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                             )
                           }
                         >
-                          Regenerate selected artifact
+                          {kind === "stories" ? "Regenerate story and tests" : "Regenerate test case"}
                         </button>}
                       </div>
                       {kind === "requirements" && editing?.id === a.id && editor}
@@ -1163,22 +1269,15 @@ function App({ username, logout }: { username: string; logout: () => void }) {
             {tab === "Stories" && tasks.length > 0 && (
               <section>
                 <h2>Tasks</h2>
-                <p>Approve a task to create its linked story. Approve that story before generating traceable tests.</p>
                 {tasks.map((task) => {
                   const snapshot = state;
                   if (!snapshot) return null;
                   const taskStatus = task.requirement_ids.some((id) => staleRequirementIds.has(id))
                     ? "stale" : task.status ?? "draft";
                   const editDraft = taskEditDraft?.id === task.id ? taskEditDraft : null;
-                  const linkedStory = task.story_id
-                    ? snapshot.run.stories.find((story) => story.id === task.story_id)
-                    : undefined;
-                  const linkedStoryStatus = linkedStory
-                    ? artifactStatus(snapshot, "stories", linkedStory.id)
-                    : "draft";
-                  const linkedStoryHasTests = linkedStory
-                    ? snapshot.run.test_cases.some((test) => test.story_id === linkedStory.id)
-                    : false;
+                  const hasTests = snapshot.run.test_cases.some((test) => matchesTaskTest(test, task));
+                  const canGenerateTests = taskStatus === "approved"
+                    && task.requirement_ids.every((id) => artifactStatus(snapshot, "requirements", id) === "approved");
                   return <article key={task.id}>
                     <div className="row">
                       <h3>{task.title}</h3>
@@ -1229,33 +1328,15 @@ function App({ username, logout }: { username: string; logout: () => void }) {
                             onClick={() => void decideTask(task, "approved")}>Approve</button>
                           <button disabled={busy || workflowJobActive || taskStatus === "rejected"}
                             onClick={() => void decideTask(task, "rejected")}>Reject</button>
-                          {linkedStory ? (
-                            taskStatus !== "approved"
-                              ? <button type="button" disabled title="Approve the task before continuing">
-                                Approve task first
-                              </button>
-                              : linkedStoryHasTests
-                              ? <button type="button" onClick={() => setTab("Tests")}>View tests</button>
-                              : linkedStoryStatus !== "approved"
-                                ? <button type="button" onClick={() => setTab("Stories")}>Review linked story</button>
-                                : <button type="button" disabled={busy || workflowJobActive}
-                                  onClick={() => submitJob(runBase + "/stories/" + encodeURIComponent(linkedStory.id) + "/tests/jobs",
-                                    { revision: snapshot.revision }, () => setTab("Tests"))}>
-                                  Generate tests
-                                </button>
-                          ) : (
-                            <button type="button" disabled={busy || workflowJobActive || task.status !== "approved"
-                              || task.requirement_ids.some((id) => staleRequirementIds.has(id))}
-                              title={task.status === "approved" ? undefined : "Approve this task before creating its linked story"}
-                              onClick={() => submitJob(runBase + "/tasks/" + encodeURIComponent(task.id) + "/story/jobs",
-                                { revision: snapshot.revision }, () => setTab("Stories"))}>
-                              Create linked story
+                          {hasTests ? <button type="button" onClick={() => showTests("task", task.id)}>View tests</button> : (
+                            <button type="button" disabled={busy || workflowJobActive || !canGenerateTests}
+                              title={canGenerateTests ? undefined : "Approve the task and its linked requirements to generate tests"}
+                              onClick={() => submitJob(runBase + "/tasks/" + encodeURIComponent(task.id) + "/tests/jobs",
+                                { revision: snapshot.revision }, () => showTests("task", task.id))}>
+                              Generate tests
                             </button>
                           )}
                         </div>
-                        {task.story_id && <small className="task-linked-story">
-                          Linked story: {task.story_id}. Approve it before generating traceable tests.
-                        </small>}
                       </>
                     )}
                   </article>
