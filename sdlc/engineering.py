@@ -47,6 +47,16 @@ class StoryAssignment(ValidatedModel):
     assignee: Text | None = Field(max_length=80)
 
 
+@dataclass(frozen=True)
+class DeliveryTarget:
+    kind: Literal["story", "task"]
+    id: str
+
+    @property
+    def collection(self):
+        return "stories" if self.kind == "story" else "tasks"
+
+
 class Development(ValidatedModel):
     files: dict[str, str] = Field(min_length=1, max_length=8)
 
@@ -94,7 +104,8 @@ def _upstream(bench, project, run):
         }
     requirements = [dict(item, ref=f"R{index}") for index, item in enumerate(state["run"]["requirements"], 1)]
     stories = state["run"]["stories"]
-    facts = {"requirements": requirements, "stories": stories, "scope": state["run"].get("scope")}
+    tasks = state.get("tasks", [])
+    facts = {"requirements": requirements, "stories": stories, "tasks": tasks, "scope": state["run"].get("scope")}
     scope = facts["scope"] or {}
     complete = (scope.get("mode") == "document" and scope.get("all_selected_chunks_processed")
                 and set(scope.get("filters", {})) <= {"doc", "doc_type", "doc_id", "version"})
@@ -122,27 +133,24 @@ def _path(bench, project, run):
     return bench.run_artifact(project, run, "delivery.json")
 
 
-def story_delivery_path(bench, project, run):
-    return safe_path(_path(bench, project, run).with_suffix(".stories"))
-
-
-def _workflow_path(bench, project, run, story_id):
-    if story_id is None:
-        return _path(bench, project, run)
-    return safe_path(story_delivery_path(bench, project, run) / (identifier(story_id) + ".json"))
+def _workflow_path(bench, project, run, target):
+    path = _path(bench, project, run)
+    if target is None:
+        return path
+    return safe_path(path.with_suffix("." + target.collection) / (identifier(target.id) + ".json"))
 
 
 def _fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
-def get(bench, project, run, story_id=None):
+def get(bench, project, run, target=None):
     with bench.project_lock(project):
-        workflow, _ = _load(bench, project, run, story_id)
-        return _with_code_export(bench, project, run, workflow, story_id)
+        workflow, _ = _load(bench, project, run, target)
+        return _with_code_export(bench, project, run, workflow, target)
 
 
-def _load(bench, project, run, story_id=None, *, include_story_summaries=True):
+def _load(bench, project, run, target=None, *, include_summaries=True):
     facts, upstream, blockers, design_scope = _upstream(bench, project, run)
     basis = _fingerprint([facts["requirements"], facts["scope"]])
     path = _path(bench, project, run)
@@ -174,76 +182,91 @@ def _load(bench, project, run, story_id=None, *, include_story_summaries=True):
     if updated:
         _with_code_export(bench, project, run, workflow)
     workflow = {**workflow, "blockers": blockers, "design_scope": design_scope}
-    if story_id is not None:
-        return _load_story(bench, project, run, story_id, workflow, facts)
-    if include_story_summaries:
-        workflow["approved_stories"] = _approved_stories(bench, project, run, workflow, facts["stories"])
+    if target is not None:
+        return _load_work_item(bench, project, run, target, workflow, facts)
+    if include_summaries:
+        workflow.update(_approved_summaries(bench, project, run, workflow, facts))
     return workflow, facts
 
 
-def _story_blockers(workflow, story):
+def _item_blockers(workflow, target, item):
     blockers = list(workflow["blockers"])
-    linked = set(story["requirement_ids"])
+    linked = set(item["requirement_ids"])
     if not linked or not linked <= workflow["upstream"]["approvals"]["requirements"].keys():
-        blockers.append("Reapprove the requirements linked to this story before continuing.")
+        blockers.append(f"Reapprove the requirements linked to this {target.kind} before continuing.")
     return blockers
 
 
-def _story_basis(workflow, story):
-    approval = workflow["upstream"]["approvals"]["stories"][story["id"]]
+def _item_basis(workflow, target, item):
+    approval = (workflow["upstream"]["approvals"]["stories"][target.id] if target.kind == "story"
+                else (item.get("decision") or {}).get("time"))
     return _fingerprint([workflow["design_basis"], workflow.get("design_revision", 0),
-                         "design" in workflow["stages"], story, approval])
+                         "design" in workflow["stages"], item, approval])
 
 
-def _current_story_delivery(folder, workflow, story):
-    path = safe_path(folder / (identifier(story["id"]) + ".json"))
+def _current_item_delivery(bench, project, run, workflow, target, item):
+    path = _workflow_path(bench, project, run, target)
     if path.is_file():
         saved = read_json(path)
-        if saved["basis"] == _story_basis(workflow, story):
+        if saved["basis"] == _item_basis(workflow, target, item):
             return saved
     return None
 
 
-def _approved_stories(bench, project, run, workflow, stories):
-    approved = workflow["upstream"]["approvals"]["stories"]
-    folder = story_delivery_path(bench, project, run)
-    summaries = []
-    for story in stories:
-        if story["id"] not in approved:
-            continue
+def _item_approved(workflow, target, item):
+    if target.kind == "task":
+        return item.get("status") == "approved"
+    return target.id in workflow["upstream"]["approvals"]["stories"]
+
+
+def _approved_work_items(workflow, facts):
+    for kind, collection in (("story", "stories"), ("task", "tasks")):
+        for item in facts[collection]:
+            target = DeliveryTarget(kind, item["id"])
+            if _item_approved(workflow, target, item):
+                yield target, item
+
+
+def _approved_summaries(bench, project, run, workflow, facts):
+    summaries = {"approved_stories": [], "approved_tasks": []}
+    for target, item in _approved_work_items(workflow, facts):
         status = "not_started"
-        saved = _current_story_delivery(folder, workflow, story)
+        saved = _current_item_delivery(bench, project, run, workflow, target, item)
         if saved:
             status = saved["stages"].get("development", {}).get("status", status)
-            if status != "not_started" and _story_blockers(workflow, story):
+            if status != "not_started" and _item_blockers(workflow, target, item):
                 status = "blocked"
-        summaries.append({"id": story["id"], "title": story["title"], "acceptance_criteria": story["acceptance_criteria"],
-                          "development_status": status})
+        detail = "acceptance_criteria" if target.kind == "story" else "description"
+        summaries["approved_" + target.collection].append({
+            "id": target.id, "title": item["title"], detail: item[detail], "development_status": status,
+        })
     return summaries
 
 
-def _load_story(bench, project, run, story_id, project_workflow, facts):
-    path = _workflow_path(bench, project, run, story_id)
-    approvals = project_workflow["upstream"]["approvals"]
-    story = next((item for item in facts["stories"] if item["id"] == story_id), None)
-    if not story or story_id not in approvals["stories"]:
-        raise ValueError("Select an approved story for delivery.")
-    linked = set(story["requirement_ids"])
+def _load_work_item(bench, project, run, target, project_workflow, facts):
+    path = _workflow_path(bench, project, run, target)
+    item = next((item for item in facts[target.collection] if item["id"] == target.id), None)
+    if not item or not _item_approved(project_workflow, target, item):
+        raise ValueError(f"Select an approved {target.kind} for delivery.")
+    linked = set(item["requirement_ids"])
     requirements = [item for item in facts["requirements"] if item["id"] in linked]
-    blockers = _story_blockers(project_workflow, story)
+    blockers = _item_blockers(project_workflow, target, item)
     design = project_workflow["stages"].get("design")
-    basis = _story_basis(project_workflow, story)
-    # A new lane's revision also identifies the design and story the user first saw.
+    basis = _item_basis(project_workflow, target, item)
     saved = read_json(path) if path.exists() else {"revision": int(basis[:12], 16), "basis": basis, "stages": {},
                                                    "history": [], "publications": [], "assignee": None}
     if saved["basis"] != basis:
         saved.update(basis=basis, stages={}, revision=saved["revision"] + 1)
         saved["history"].append({"action": "upstream_changed", "at": time.time()})
         write_json(path, saved)
-        _with_code_export(bench, project, run, saved, story_id)
+        _with_code_export(bench, project, run, saved, target)
     stages = {**saved["stages"], **({"design": design} if design else {})}
-    return {**saved, "stages": stages, "story_id": story_id, "story_title": story["title"], "blockers": blockers}, {
-        **facts, "requirements": requirements, "stories": [story], "story_scoped": True,
+    return {**saved, "stages": stages, f"{target.kind}_id": target.id,
+            f"{target.kind}_title": item["title"], "blockers": blockers}, {
+        "requirements": requirements, "scope": facts["scope"], "target_kind": target.kind,
+        "stories": [item] if target.kind == "story" else [],
+        **({"task": {key: item[key] for key in ("id", "title", "description", "requirement_ids")}}
+           if target.kind == "task" else {}),
     }
 
 
@@ -258,6 +281,9 @@ def _ready(workflow, expected, preceding):
 
 
 def _criteria(facts):
+    if task := facts.get("task"):
+        return {f"{task['id']}-{req['ref']}": {"requirement_ids": [req["id"]], "task_id": task["id"]}
+                for req in facts["requirements"]}
     return {
         criterion: {"requirement_ids": links, "story_id": story["id"]}
         for story in facts["stories"]
@@ -266,7 +292,7 @@ def _criteria(facts):
 
 
 def _working_stages(stages, facts):
-    if not facts.get("story_scoped") or "design" not in stages:
+    if not facts.get("target_kind") or "design" not in stages:
         return stages
     design = stages["design"]
     artifact = design["artifact"]
@@ -383,19 +409,25 @@ def _generate(coordinator, stage, stages, preceding, facts, criteria):
     else:
         agent = BaseAgent(coordinator.llm, ShortTermMemory(), coordinator.long)
         agent.name = "delivery_" + stage
-        context = {**facts, "upstream_artifacts": {
+        context = {key: value for key, value in facts.items() if key not in {"tasks", "target_kind"}}
+        context["upstream_artifacts"] = {
             key: {field: value for field, value in stages[key]["artifact"].items() if field != "diagrams"}
             for key in preceding
-        }}
+        }
         if stage == "design":
             context["requirements"] = [{key: item[key] for key in ("ref", "id", "text", "category")}
                                        for item in facts["requirements"]]
             context["stories"] = []
         if stage == "tests":
-            context["required_criteria"] = {
-                criterion_id: text for story in facts["stories"]
-                for criterion_id, text in zip(story["criterion_ids"], story["acceptance_criteria"])
-            }
+            if facts.get("task"):
+                requirement_text = {req["id"]: req["text"] for req in facts["requirements"]}
+                context["required_criteria"] = {key: requirement_text[row["requirement_ids"][0]]
+                                                for key, row in criteria.items()}
+            else:
+                context["required_criteria"] = {
+                    criterion_id: text for story in facts["stories"]
+                    for criterion_id, text in zip(story["criterion_ids"], story["acceptance_criteria"])
+                }
             previous = stages.get("tests", {}).get("result")
             if previous and not previous["passed"]:
                 context["previous_test_failure"] = {
@@ -414,10 +446,10 @@ def _generate(coordinator, stage, stages, preceding, facts, criteria):
             artifact = _check(stage, payload, criteria, stages, facts["requirements"])
 
         instruction = DELIVERY_PROMPTS[stage]
-        if facts.get("story_scoped"):
-            instruction += (" This is a story increment. Implement, review or test only the selected story and its linked "
-                            "requirements and acceptance criteria. Use the shared architecture as a constraint. "
-                            "Never implement unrelated capabilities mentioned in the architecture summary.")
+        if target_kind := facts.get("target_kind"):
+            scope = "task description and linked requirements" if target_kind == "task" else "story, linked requirements and acceptance criteria"
+            instruction += (f" Implement, review or test only the selected {scope}. Use the shared architecture "
+                            "as a constraint. Never implement unrelated capabilities mentioned in the architecture summary.")
         agent._ask(
             stage, instruction, "", context,
             RESPONSE_SCHEMAS[stage], structured=True, validate=validate,
@@ -443,30 +475,32 @@ class DeliveryContext:
     project: str
     run: str
     actor: str
-    story_id: str | None = None
+    target: DeliveryTarget | None = None
 
 
 def _save_workflow(context, workflow):
-    path = _workflow_path(context.bench, context.project, context.run, context.story_id)
-    if context.story_id:
-        keep = ("revision", "basis", "history", "publications", "assignee", "story_id", "story_title")
+    target = context.target
+    path = _workflow_path(context.bench, context.project, context.run, target)
+    if target:
+        keep = ("revision", "basis", "history", "publications", "assignee", f"{target.kind}_id", f"{target.kind}_title")
         data = {key: workflow[key] for key in keep}
         data["stages"] = {stage: entry for stage, entry in workflow["stages"].items() if stage != "design"}
     else:
-        data = {key: value for key, value in workflow.items() if key not in {"blockers", "design_scope", "approved_stories"}}
+        data = {key: value for key, value in workflow.items()
+                if key not in {"blockers", "design_scope", "approved_stories", "approved_tasks"}}
     write_json(path, data)
 
 
-def assign(bench, project, run, story_id, request, actor):
+def assign(bench, project, run, target, request, actor):
     with bench.project_lock(project):
-        workflow, _ = _load(bench, project, run, story_id)
+        workflow, _ = _load(bench, project, run, target)
         _ready(workflow, request.revision, ())
         if request.assignee != workflow["assignee"]:
             workflow["assignee"] = request.assignee
             workflow["revision"] += 1
             workflow["history"].append({"action": "assign", "actor": actor, "at": time.time(),
                                         "assignee": request.assignee})
-            _save_workflow(DeliveryContext(bench, project, run, actor, story_id), workflow)
+            _save_workflow(DeliveryContext(bench, project, run, actor, target), workflow)
         return workflow
 
 
@@ -484,10 +518,10 @@ class DeliveryState(TypedDict, total=False):
 def _approval_gate(state: DeliveryState, runtime: Runtime[DeliveryContext]):
     context = runtime.context
     request, action = state["request"], state["action"]
-    workflow, facts = _load(context.bench, context.project, context.run, context.story_id)
-    if context.story_id and action != "publish" and request.stage == "design":
+    workflow, facts = _load(context.bench, context.project, context.run, context.target)
+    if context.target and action != "publish" and request.stage == "design":
         raise ValueError("Technical Design belongs to the project workflow.")
-    if context.story_id is None and (action == "publish" or request.stage != "design"):
+    if context.target is None and (action == "publish" or request.stage != "design"):
         # Keep the original contract for clients working with whole-run delivery.
         approvals = workflow["upstream"]["approvals"]
         for kind, label in (("requirements", "requirement"), ("stories", "user story")):
@@ -572,15 +606,14 @@ def _save_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
     workflow["revision"] += 1
     if stage == "design":
         workflow["design_revision"] = workflow["revision"]
-        workflow["approved_stories"] = _approved_stories(context.bench, context.project, context.run, workflow,
-                                                        state["facts"]["stories"])
+        workflow.update(_approved_summaries(context.bench, context.project, context.run, workflow, state["facts"]))
     workflow["history"].append({"stage": stage, "action": action, "actor": context.actor, "at": time.time()})
     _save_workflow(context, workflow)
-    return {"result": _with_code_export(context.bench, context.project, context.run, workflow, context.story_id)}
+    return {"result": _with_code_export(context.bench, context.project, context.run, workflow, context.target)}
 
 
-def operate(bench, project, run, request, actor, story_id=None):
-    return _run_delivery(bench, project, run, request, actor, request.action, story_id)
+def operate(bench, project, run, request, actor, target=None):
+    return _run_delivery(bench, project, run, request, actor, request.action, target)
 
 
 def _source(stages):
@@ -602,18 +635,18 @@ def _generated_files(stages):
     return files
 
 
-def _artifact_folder(bench, project, run, kind, story_id):
+def _artifact_folder(bench, project, run, kind, target):
     folder = bench.run_artifact(project, run, kind)
-    if story_id is not None:
-        folder = folder / "stories" / identifier(story_id)
+    if target is not None:
+        folder = folder / target.collection / identifier(target.id)
     return safe_path(folder)
 
 
-def _with_code_export(bench, project, run, workflow, story_id=None):
+def _with_code_export(bench, project, run, workflow, target=None):
     """Maintain readable copies without making export I/O part of workflow state."""
     try:
         files = _generated_files(workflow["stages"])
-        folder = _artifact_folder(bench, project, run, "code", story_id)
+        folder = _artifact_folder(bench, project, run, "code", target)
         manifest = folder / ".generated-files.json"
         if folder.resolve() != folder or manifest.resolve() != manifest:
             raise ValueError("Unsafe generated code directory")
@@ -639,10 +672,10 @@ def _with_code_export(bench, project, run, workflow, story_id=None):
     return workflow
 
 
-def code_zip(bench, project, run, story_id=None):
+def code_zip(bench, project, run, target=None):
     with bench.project_lock(project):
-        workflow, _ = _load(bench, project, run, story_id)
-        if story_id is not None:
+        workflow, _ = _load(bench, project, run, target)
+        if target is not None:
             _ready(workflow, workflow["revision"], ("design",))
         files = _generated_files(workflow["stages"])
         if not files:
@@ -652,27 +685,26 @@ def code_zip(bench, project, run, story_id=None):
             for name, text in sorted(files.items()):
                 archive.writestr(name, text)
         content = buffer.getvalue()
-        write_bytes(safe_path(_artifact_folder(bench, project, run, "exports", story_id) / "generated-code.zip"), content)
+        write_bytes(safe_path(_artifact_folder(bench, project, run, "exports", target) / "generated-code.zip"), content)
         return content
 
 
 def project_code(bench, project, run):
-    """Read current bundles by story without merging or rewriting their files."""
+    """Read current code bundles for approved stories and tasks."""
     with bench.project_lock(project):
-        workflow, facts = _load(bench, project, run, include_story_summaries=False)
+        workflow, facts = _load(bench, project, run, include_summaries=False)
         if workflow["blockers"] or workflow["stages"].get("design", {}).get("status") != "approved":
             return []
-        approved = workflow["upstream"]["approvals"]["stories"]
-        folder = story_delivery_path(bench, project, run)
         bundles = []
-        for story in facts["stories"]:
-            if story["id"] not in approved or _story_blockers(workflow, story):
+        for target, item in _approved_work_items(workflow, facts):
+            if _item_blockers(workflow, target, item):
                 continue
-            saved = _current_story_delivery(folder, workflow, story)
+            saved = _current_item_delivery(bench, project, run, workflow, target, item)
             files = _generated_files(saved["stages"]) if saved else {}
             if files:
-                bundles.append({"id": story["id"], "title": story["title"], "files": files,
-                                "development_status": saved["stages"]["development"]["status"]})
+                bundles.append({"id": target.id, "title": item["title"], "files": files,
+                                "development_status": saved["stages"]["development"]["status"],
+                                **({"kind": "task"} if target.kind == "task" else {})})
         return bundles
 
 
@@ -682,11 +714,15 @@ def _publish_stage(state: DeliveryState, runtime: Runtime[DeliveryContext]):
     workflow, mode = state["workflow"], state["request"].mode
     stages = workflow["stages"]
     files = {**_source(stages), **stages["tests"]["artifact"]["files"]}
-    digest = _fingerprint([project, run, context.story_id, files] if context.story_id else [project, files])[:32]
+    target = context.target
+    identity = [project, run, target.id] if target else [project]
+    if target and target.kind == "task":
+        identity.append("task")
+    digest = _fingerprint([*identity, files])[:32]
     simulated = any(entry.get("origin", entry["mode"]) == "mock" for entry in stages.values())
     bundle = {"id": digest, "files": files, "simulated": simulated}
-    if context.story_id:
-        bundle["story_title"] = workflow["story_title"]
+    if target:
+        bundle[f"{target.kind}_title"] = workflow[f"{target.kind}_title"]
     result = mock_pull_request(bench.path(project), bundle) if mode == "mock" else draft_pull_request(bundle)
     publication = {**result, "bundle_id": digest, "mode": mode}
     existing = next((entry for entry in workflow["publications"]
@@ -729,13 +765,13 @@ def _build_delivery_graph():
 delivery_graph = _build_delivery_graph()
 
 
-def _run_delivery(bench, project, run, request, actor, action, story_id=None):
+def _run_delivery(bench, project, run, request, actor, action, target=None):
     with bench.project_lock(project):
         return delivery_graph.invoke(
             {"request": request, "action": action},
-            context=DeliveryContext(bench=bench, project=project, run=run, actor=actor, story_id=story_id),
+            context=DeliveryContext(bench=bench, project=project, run=run, actor=actor, target=target),
         )["result"]
 
 
-def publish(bench, project, run, request, actor, story_id=None):
-    return _run_delivery(bench, project, run, request, actor, "publish", story_id)
+def publish(bench, project, run, request, actor, target=None):
+    return _run_delivery(bench, project, run, request, actor, "publish", target)

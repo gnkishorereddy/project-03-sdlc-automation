@@ -18,6 +18,10 @@ const developmentLabels = {
   blocked: "Development on hold",
 };
 type DevelopmentStatus = keyof typeof developmentLabels;
+type DeliverySummary = { id: string; title: string; development_status?: DevelopmentStatus };
+type DeliveryItem = DeliverySummary & (
+  { kind: "story"; acceptance_criteria: string[] } | { kind: "task"; description: string }
+);
 type Diagram = {
   kind: string;
   title: string;
@@ -45,9 +49,10 @@ type Entry = {
 type Workflow = {
   revision: number;
   story_id?: string;
-  story_title?: string;
+  task_id?: string;
   assignee?: string | null;
-  approved_stories?: { id: string; title: string; acceptance_criteria: string[]; development_status?: DevelopmentStatus }[];
+  approved_stories?: (DeliverySummary & { acceptance_criteria: string[] })[];
+  approved_tasks?: (DeliverySummary & { description: string })[];
   blockers: string[];
   design_scope?: { documents: string[]; requirements: { ref: string; text: string }[]; warning: string | null };
   stages: Partial<Record<Stage, Entry>>;
@@ -271,18 +276,18 @@ function usePanel<T>(api: Api, path: string | null, refreshKey?: number) {
 function ProjectCode({ api, path, refreshKey }: { api: Api; path: string; refreshKey: number }) {
   const [open, setOpen] = useState(false);
   const { data, busy, error } = usePanel<{
-    id: string; title: string; development_status: DevelopmentStatus; files: Record<string, string>;
+    id: string; title: string; kind?: "task"; development_status: DevelopmentStatus; files: Record<string, string>;
   }[]>(api, open ? path : null, refreshKey);
   return <article>
     <details onToggle={(event) => {
       if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
     }}>
       <summary><strong>Project code</strong></summary>
-      {busy && <p role="status">Loading story code…</p>}
+      {busy && <p role="status">Loading project code…</p>}
       {error && <p role="alert" className="error">{error}</p>}
-      {data?.length === 0 && <p>Generate development code for a story to see its files here.</p>}
-      {data?.map((item) => <details className="project-code-story" key={item.id}>
-        <summary>{item.title} · {developmentLabels[item.development_status]}</summary>
+      {data?.length === 0 && <p>Generate development code for a story or task to see its files here.</p>}
+      {data?.map((item) => <details className="project-code-story" key={`${item.kind ?? "story"}:${item.id}`}>
+        <summary>{item.kind === "task" && "Task · "}{item.title} · {developmentLabels[item.development_status]}</summary>
         {Object.entries(item.files).sort(([left], [right]) => left.localeCompare(right)).map(([filename, code]) =>
           <details key={filename}>
             <summary>{filename}</summary>
@@ -295,16 +300,20 @@ function ProjectCode({ api, path, refreshKey }: { api: Api; path: string; refres
 
 export function Delivery({ api, path, runId }: { api: Api; path: string; runId: string }) {
   const project = usePanel<Workflow>(api, path);
-  const [storyId, setStoryId] = useState("");
+  const [selectedKey, setSelectedKey] = useState("");
   const supported = Array.isArray(project.data?.approved_stories);
-  const stories = project.data?.approved_stories ?? [];
-  const selected = stories.find((item) => item.id === storyId);
-  const storyQuery = selected ? `?story_id=${encodeURIComponent(selected.id)}` : "";
-  const lane = usePanel<Workflow>(api, selected ? path + storyQuery : null, project.data?.revision);
-  const story = lane.data?.story_id === selected?.id ? lane.data : null;
-  const development = story?.stages.development;
-  const selectedStatus = story
-    ? development && story.blockers.length ? "blocked" : development?.status ?? "not_started"
+  const groups: { label: string; items: DeliveryItem[] }[] = [
+    { label: "Stories", items: (project.data?.approved_stories ?? []).map((item) => ({ ...item, kind: "story" })) },
+    { label: "Tasks", items: (project.data?.approved_tasks ?? []).map((item) => ({ ...item, kind: "task" })) },
+  ];
+  const items = groups.flatMap((group) => group.items);
+  const selected = items.find((item) => `${item.kind}:${item.id}` === selectedKey);
+  const itemQuery = selected ? `?${selected.kind}_id=${encodeURIComponent(selected.id)}` : "";
+  const lane = usePanel<Workflow>(api, selected ? path + itemQuery : null, project.data?.revision);
+  const delivery = selected && lane.data?.[`${selected.kind}_id`] === selected.id ? lane.data : null;
+  const development = delivery?.stages.development;
+  const selectedStatus = delivery
+    ? development && delivery.blockers.length ? "blocked" : development?.status ?? "not_started"
     : selected?.development_status;
   const busy = project.busy || lane.busy;
   const [mode, setMode] = useState("mock");
@@ -314,12 +323,12 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [projectCodeRevision, setProjectCodeRevision] = useState(0);
-  const readyToPublish = story && !story.blockers.length
-    && deliveryStages.every(([stage]) => story.stages[stage]?.status === "approved");
+  const readyToPublish = delivery && !delivery.blockers.length
+    && deliveryStages.every(([stage]) => delivery.stages[stage]?.status === "approved");
   async function update(stage: Stage, action: string, artifact?: unknown) {
     const panel = stage === "design" ? project : lane;
-    const data = stage === "design" ? project.data : story;
-    const destination = stage === "design" ? path : path + storyQuery;
+    const data = stage === "design" ? project.data : delivery;
+    const destination = stage === "design" ? path : path + itemQuery;
     if (data && await panel.submit(destination, "POST", { stage, action, revision: data.revision, artifact })) {
       setEditing(null);
       setProjectCodeRevision((value) => value + 1);
@@ -331,12 +340,12 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     setDownloading(true);
     setDownloadError("");
     try {
-      const response = await authorizedFetch(path + "/code.zip" + (legacy ? "" : storyQuery));
+      const response = await authorizedFetch(path + "/code.zip" + (legacy ? "" : itemQuery));
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw Error(typeof body.detail === "string" ? body.detail : `Download failed (${response.status})`);
       }
-      download(`generated-code-${legacy ? runId : storyId}.zip`, await response.blob());
+      download(`generated-code-${legacy ? runId : selected?.id}.zip`, await response.blob());
     } catch (err) {
       setDownloadError(String(err));
     } finally {
@@ -344,23 +353,24 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     }
   }
 
-  const storyPicker = <article>
-    <h3>Approved stories</h3>
-    {stories.length ? <label>Choose a story to develop
-      <select value={selected?.id ?? ""} disabled={busy || downloading} onChange={(event) => {
-        setStoryId(event.target.value);
+  const workPicker = <article>
+    <h3>Approved stories and tasks</h3>
+    {items.length ? <label>Choose a story or task to develop
+      <select value={selected ? selectedKey : ""} disabled={busy || downloading} onChange={(event) => {
+        setSelectedKey(event.target.value);
         setEditing(null);
         setDownloadError("");
       }}>
-        <option value="">Select an approved story</option>
-        {stories.map((item) => {
-          const status = item.id === selected?.id ? selectedStatus : item.development_status;
-          return <option key={item.id} value={item.id}>
-            {item.title}{status && ` — ${developmentLabels[status]}`}
-          </option>;
-        })}
+        <option value="">Select an approved story or task</option>
+        {groups.map(({ label, items: group }) => group.length > 0 && <optgroup label={label} key={label}>
+          {group.map((item) => {
+            const key = `${item.kind}:${item.id}`;
+            const status = key === selectedKey ? selectedStatus : item.development_status;
+            return <option key={key} value={key}>{item.title}{status && ` — ${developmentLabels[status]}`}</option>;
+          })}
+        </optgroup>)}
       </select>
-    </label> : <p>Approve a story in Stories &amp; Tasks to develop it here.</p>}
+    </label> : <p>Approve a story or task in Stories &amp; Tasks to develop it here.</p>}
     {selected && <>
       {selectedStatus && <p aria-live="polite">
         <span className={`badge ${selectedStatus === "not_started" ? "" : `status-${selectedStatus}`}`}>
@@ -368,21 +378,23 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
         </span>
       </p>}
       <details>
-        <summary>{selected.title} · Acceptance criteria</summary>
-        <ol>{selected.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol>
+        <summary>{selected.title} · {selected.kind === "story" ? "Acceptance criteria" : "Task description"}</summary>
+        {selected.kind === "story"
+          ? <ol>{selected.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol>
+          : <p>{selected.description}</p>}
       </details>
-      {story && <form key={`${selected.id}:${story.assignee ?? ""}`} className="assignee-form" onSubmit={(event) => {
+      {delivery && <form key={`${selectedKey}:${delivery.assignee ?? ""}`} className="assignee-form" onSubmit={(event) => {
         event.preventDefault();
         const assignee = String(new FormData(event.currentTarget).get("assignee") ?? "").trim();
-        void lane.submit(path + "/assignment" + storyQuery, "PUT", { assignee: assignee || null, revision: story.revision });
+        void lane.submit(path + "/assignment" + itemQuery, "PUT", { assignee: assignee || null, revision: delivery.revision });
       }}>
-        <label>Assignee (optional)<input name="assignee" maxLength={80} defaultValue={story.assignee ?? ""} /></label>
-        <button type="submit" disabled={busy || story.blockers.length > 0}>Save assignee</button>
+        <label>Assignee (optional)<input name="assignee" maxLength={80} defaultValue={delivery.assignee ?? ""} /></label>
+        <button type="submit" disabled={busy || delivery.blockers.length > 0}>Save assignee</button>
       </form>}
-      {story?.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
-      {story?.stages.design?.status !== "approved" && <p>Approve Technical Design to start development.</p>}
-      {story?.stages.development && <button type="button" disabled={busy || downloading || story.blockers.length > 0}
-        onClick={() => void downloadCode()}>{downloading ? "Downloading…" : "Download story code (ZIP)"}</button>}
+      {delivery?.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
+      {delivery && delivery.stages.design?.status !== "approved" && <p>Approve Technical Design to start development.</p>}
+      {delivery?.stages.development && <button type="button" disabled={busy || downloading || delivery.blockers.length > 0}
+        onClick={() => void downloadCode()}>{downloading ? "Downloading…" : `Download ${selected.kind} code (ZIP)`}</button>}
     </>}
     {project.data?.stages.development && <details>
       <summary>Previous whole-project code</summary>
@@ -396,11 +408,11 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
     </p>}
     {supported && project.data?.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
     {(project.error || lane.error) && <p role="alert" className="error">{project.error || lane.error}</p>}
-    {(story?.export_warning || project.data?.export_warning) && <p role="status">{story?.export_warning || project.data?.export_warning}</p>}
+    {(delivery?.export_warning || project.data?.export_warning) && <p role="status">{delivery?.export_warning || project.data?.export_warning}</p>}
     {downloadError && <p role="alert" className="error">{downloadError}</p>}
     {deliveryStages.map(([stage, label], index) => {
       if (stage !== "design" && !selected) return null;
-      const data = stage === "design" ? project.data : story;
+      const data = stage === "design" ? project.data : delivery;
       const entry = data?.stages[stage];
       const scope = stage === "design" ? data?.design_scope : undefined;
       const enabled = supported && !!data && !data.blockers.length && !busy && deliveryStages.slice(0, index)
@@ -463,7 +475,7 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
         {card}
         {supported && <>
           <ProjectCode api={api} path={path + "/code"} refreshKey={projectCodeRevision} />
-          {storyPicker}
+          {workPicker}
         </>}
       </React.Fragment> : card;
     })}
@@ -473,11 +485,11 @@ export function Delivery({ api, path, runId }: { api: Api; path: string; runId: 
         <option value="mock">Mock (local JSON)</option><option value="real">Real GitHub</option>
       </select></label>
       <button disabled={busy || !readyToPublish} onClick={() => {
-        if (story && (mode === "mock" || window.confirm("Send this story's approved files to the configured GitHub repository?"))) {
-          void lane.submit(path + "/pull-request" + storyQuery, "POST", { mode, revision: story.revision });
+        if (delivery && (mode === "mock" || window.confirm(`Send this ${selected.kind}'s approved files to the configured GitHub repository?`))) {
+          void lane.submit(path + "/pull-request" + itemQuery, "POST", { mode, revision: delivery.revision });
         }
       }}>Create draft PR</button>
-      {story?.publications.map((pr, index) => <p key={index}>{pr.mode} · {pr.status} · {pr.branch} · {pr.url
+      {delivery?.publications.map((pr, index) => <p key={index}>{pr.mode} · {pr.status} · {pr.branch} · {pr.url
         ? <a href={pr.url} target="_blank" rel="noreferrer">PR #{pr.number}</a>
         : "PR #" + pr.number}</p>)}
     </article>}

@@ -732,6 +732,124 @@ def test_technical_design_requires_complete_document_scope(bench, scope):
     assert not engineering.get(value, project, run)["stages"]
 
 
+def test_approved_task_has_its_own_delivery(client, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from sdlc import engineering
+    from sdlc.workbench_api import service
+
+    project = client.post("/projects", json={"name": "Task delivery"}).json()["id"]
+    bench = service()
+    coordinator = bench.coordinator(project)
+    coordinator.ingest_file("sample_docs/sample_brd.md")
+    state = bench.generate(project, GenerateRequest(mode="document", max_stories=1))
+    run = state["run"]["run_id"]
+    base = f"/projects/{project}/runs/{run}"
+    path = base + "/delivery"
+    requirement, *unrelated = state["run"]["requirements"]
+    assert unrelated
+    approval = client.post(base + "/decisions", json={"kind": "requirements", "artifact_id": requirement["id"],
+        "decision": "approved", "actor": "Teacher", "revision": state["revision"]})
+    assert approval.is_success
+    task_content = {"title": "Implement approved rule", "description": "Implement the approved rule for this task."}
+    created = client.post(base + "/tasks", json={**task_content, "requirement_ids": [requirement["id"]],
+                                              "revision": state["revision"]})
+    assert created.is_success, created.text
+    task, = created.json()["tasks"]
+    task_path = base + "/tasks/" + task["id"]
+    params = {"task_id": task["id"]}
+
+    def current(query=None):
+        response = client.get(path, params=query)
+        assert response.is_success, response.text
+        return response.json()
+
+    def action(stage, name, query=None):
+        response = client.post(path, params=query, json={"stage": stage, "action": name,
+                                                        "revision": current(query)["revision"]})
+        assert response.is_success, response.text
+        return response.json()
+
+    assert current()["approved_tasks"] == []
+    assert client.get(path, params=params).status_code == 409
+    approved = client.post(task_path + "/decisions", json={"decision": "approved", "revision": state["revision"]})
+    assert approved.is_success, approved.text
+    workflow = current()
+    assert workflow["approved_stories"] == []
+    assert workflow["approved_tasks"] == [{"id": task["id"], **task_content, "development_status": "not_started"}]
+    assert client.get(path, params={**params, "story_id": state["run"]["stories"][0]["id"]}).status_code == 422
+    action("design", "generate")
+    pending = client.post(path, params=params, json={"stage": "development", "action": "generate",
+                                                     "revision": current(params)["revision"]})
+    assert pending.status_code == 409 and "design stage" in pending.text
+    action("design", "approve")
+
+    assignment = client.put(path + "/assignment", params=params,
+                            json={"revision": current(params)["revision"], "assignee": "Asha"})
+    assert assignment.is_success and assignment.json()["assignee"] == "Asha"
+    monkeypatch.setattr(coordinator.s, "llm_provider", "anthropic")
+    source = "def main():\n    return 0\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n"
+    methods = {"positive": "test_supported", "negative": "test_error", "edge": "test_boundary"}
+    scripts = "import unittest\n\nclass RuleTests(unittest.TestCase):\n" + "".join(
+        f"    def {method}(self):\n        self.assertTrue(True)\n" for method in methods.values()
+    )
+
+    def complete(system, prompt, max_tokens):
+        context = json.loads(prompt.split("INPUT_JSON:\n", 1)[1])
+        assert context["task"]["description"] == task_content["description"]
+        assert context["stories"] == []
+        assert [req["id"] for req in context["requirements"]] == [requirement["id"]]
+        if prompt.startswith("TASK: development"):
+            assert [row["requirement"] for row in context["upstream_artifacts"]["design"]["coverage"]] == ["R1"]
+            return json.dumps({"files": [{"path": "app.py", "source": source}]})
+        if prompt.startswith("TASK: review"):
+            return json.dumps({"findings": []})
+        assert prompt.startswith("TASK: tests")
+        criterion, = context["required_criteria"]
+        assert context["required_criteria"][criterion] == requirement["text"]
+        return json.dumps({"files": [{"path": "test_app.py", "source": scripts}],
+                           "trace": [{"criterion_id": criterion, "scenario": scenario, "test": method}
+                                     for scenario, method in methods.items()]})
+
+    monkeypatch.setattr(coordinator.llm, "complete", complete)
+    result = action("development", "generate", params)
+    assert result["task_id"] == task["id"] and "story_id" not in result
+    assert (bench.run_artifact(project, run, "code") / "tasks" / task["id"] / "app.py").read_text() == source
+    assert current()["approved_tasks"][0]["development_status"] == "draft"
+    for stage, name in (("development", "approve"), ("review", "generate"), ("review", "approve"), ("tests", "generate")):
+        result = action(stage, name, params)
+    assert all(row["task_id"] == task["id"] and row["requirement_ids"] == [requirement["id"]]
+               for row in result["stages"]["tests"]["traceability"])
+    download = client.get(path + "/code.zip", params=params)
+    assert download.is_success
+    with ZipFile(BytesIO(download.content)) as archive:
+        assert set(archive.namelist()) == {"app.py", "test_app.py"}
+    assert client.get(path + "/code").json()[0]["kind"] == "task"
+    premature = client.post(path + "/pull-request", params=params, json={"mode": "mock", "revision": result["revision"]})
+    assert premature.status_code == 409
+    monkeypatch.setattr(engineering, "run_tests", lambda files: {"passed": True, "status": "passed", "output":
+        "\n".join(f"{test} (test_app.RuleTests.{test}) ... ok" for test in methods.values())})
+    action("tests", "execute", params)
+    result = action("tests", "approve", params)
+    published = client.post(path + "/pull-request", params=params, json={"mode": "mock", "revision": result["revision"]})
+    assert published.is_success and published.json()["publications"][0]["task_title"] == task["title"]
+    assert any(task["title"] in (event.get("item") or "") and event["title"] == "GitHub draft PR created"
+               for event in client.get(f"/projects/{project}/history").json())
+
+    state = client.get(base).json()
+    edited = client.put(task_path, json={**task_content, "description": "Updated implementation scope.",
+                                        "revision": state["revision"]})
+    assert edited.is_success, edited.text
+    assert client.get(path, params=params).status_code == 409
+    assert current()["approved_tasks"] == []
+    assert client.get(path + "/code").json() == []
+    reapproved = client.post(task_path + "/decisions", json={"decision": "approved", "revision": edited.json()["revision"]})
+    assert reapproved.is_success, reapproved.text
+    assert current()["approved_tasks"][0]["development_status"] == "not_started"
+    assert "development" not in current(params)["stages"]
+
+
 @pytest.mark.parametrize("design_defect", ["missing requirement", "unplanned file"])
 def test_live_developer_agent_receives_context_and_returns_source(bench, monkeypatch, design_defect):
     from sdlc import engineering

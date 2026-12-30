@@ -13,7 +13,7 @@ from pydantic import Field
 from .agents.base import LLMResponseError
 from .auth import require_user
 from . import activity, delivery, engineering
-from .engineering import GitHubRequest, StageRequest, StoryAssignment
+from .engineering import DeliveryTarget, GitHubRequest, StageRequest, StoryAssignment
 from .integrations.factory import IntegrationConfigError
 from .integrations.base import to_csv
 from .models import RequirementAnalysisReport, RunResult, TaskContent, Text, ValidatedModel
@@ -417,16 +417,26 @@ def feedback(project: str, req: FeedbackReq, user=Depends(require_user)):
     return invoke(remember)
 
 
+def delivery_target(story_id: str | None = None, task_id: str | None = None) -> DeliveryTarget | None:
+    if story_id is not None and task_id is not None:
+        raise HTTPException(422, "Select one story or task for delivery.")
+    if task_id is not None:
+        return DeliveryTarget("task", task_id)
+    if story_id is not None:
+        return DeliveryTarget("story", story_id)
+    return None
+
+
 @router.get("/{project}/runs/{run}/delivery")
-def get_delivery(project: str, run: str, story_id: str | None = None):
-    return invoke(lambda: engineering.get(service(), project, run, story_id))
+def get_delivery(project: str, run: str, target: DeliveryTarget | None = Depends(delivery_target)):
+    return invoke(lambda: engineering.get(service(), project, run, target))
 
 
 @router.get("/{project}/runs/{run}/delivery/code.zip", response_class=Response)
-def download_delivery_code(project: str, run: str, story_id: str | None = None):
-    content = invoke(lambda: engineering.code_zip(service(), project, run, story_id))
+def download_delivery_code(project: str, run: str, target: DeliveryTarget | None = Depends(delivery_target)):
+    content = invoke(lambda: engineering.code_zip(service(), project, run, target))
     return Response(content, media_type="application/zip", headers={
-        "Content-Disposition": f'attachment; filename="generated-code-{story_id or run}.zip"',
+        "Content-Disposition": f'attachment; filename="generated-code-{target.id if target else run}.zip"',
         "Cache-Control": "no-store",
     })
 
@@ -438,18 +448,23 @@ def get_project_code(project: str, run: str, response: Response):
 
 
 @router.post("/{project}/runs/{run}/delivery")
-def update_delivery(project: str, run: str, req: StageRequest, story_id: str | None = None, user=Depends(require_user)):
-    return invoke(lambda: engineering.operate(service(), project, run, req, user["sub"], story_id))
+def update_delivery(project: str, run: str, req: StageRequest,
+                    target: DeliveryTarget | None = Depends(delivery_target), user=Depends(require_user)):
+    return invoke(lambda: engineering.operate(service(), project, run, req, user["sub"], target))
 
 
 @router.put("/{project}/runs/{run}/delivery/assignment")
-def assign_story(project: str, run: str, story_id: str, req: StoryAssignment, user=Depends(require_user)):
-    return invoke(lambda: engineering.assign(service(), project, run, story_id, req, user["sub"]))
+def assign_story(project: str, run: str, req: StoryAssignment,
+                 target: DeliveryTarget | None = Depends(delivery_target), user=Depends(require_user)):
+    if target is None:
+        raise HTTPException(422, "Select a story or task before assigning it.")
+    return invoke(lambda: engineering.assign(service(), project, run, target, req, user["sub"]))
 
 
 @router.post("/{project}/runs/{run}/delivery/pull-request")
-def publish_delivery(project: str, run: str, req: GitHubRequest, story_id: str | None = None, user=Depends(require_user)):
-    return invoke(lambda: engineering.publish(service(), project, run, req, user["sub"], story_id))
+def publish_delivery(project: str, run: str, req: GitHubRequest,
+                     target: DeliveryTarget | None = Depends(delivery_target), user=Depends(require_user)):
+    return invoke(lambda: engineering.publish(service(), project, run, req, user["sub"], target))
 
 
 @router.get("/{project}/incidents")

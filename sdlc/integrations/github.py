@@ -50,8 +50,9 @@ def draft_pull_request(bundle):
             })["sha"]
             request("POST", "/git/refs", json={"ref": "refs/heads/" + branch, "sha": commit})
         pull = request("POST", "/pulls", json={
-            "title": ("Review story: " + bundle["story_title"][:160] if bundle.get("story_title")
-                      else "Review generated SDLC changes"), "head": branch, "base": base, "draft": True,
+            "title": next((f"Review {kind}: {bundle[kind + '_title'][:160]}" for kind in ("story", "task")
+                           if bundle.get(kind + "_title")), "Review generated SDLC changes"),
+            "head": branch, "base": base, "draft": True,
             "body": "Stage approvals and isolated test checks passed in the workbench. Review files before merging."
                     + ("\n\nThis bundle contains simulated classroom artifacts." if bundle.get("simulated") else ""),
         })
@@ -74,7 +75,8 @@ def mock_pull_request(project_path, bundle):
             "merged": False,
             "simulated": bundle.get("simulated", False),
         }
-        if bundle.get("story_title"):
-            repository["pulls"][key]["story_title"] = bundle["story_title"]
+        for field in ("story_title", "task_title"):
+            if bundle.get(field):
+                repository["pulls"][key][field] = bundle[field]
         write_json(path, repository)
     return repository["pulls"][key]

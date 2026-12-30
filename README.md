@@ -94,8 +94,8 @@ Upgrading from the older in-memory key requires one fresh sign-in.
 
 ### Greenfield delivery and incidents
 
-1. Upload a BRD or PRD and extract the requirements. To prepare a story for delivery, approve
-   the linked requirements and then draft and approve the story. Other requirements can stay in draft.
+1. Upload a BRD or PRD and extract the requirements. Approve the linked requirements, then
+   create and approve the story or task you want to develop. Other requirements can stay in draft.
 2. In **Delivery**, generate **Technical design** from a full-document extraction. Leave
    the Requirements query blank for the BRD/PRD selection you want to design. The technical design
    covers interfaces, data and storage, business rules, errors and operations, and a verification plan.
@@ -104,29 +104,31 @@ Upgrading from the older in-memory key requires one fresh sign-in.
    including requirements without a story. Expand each architecture, workflow or additional design
    diagram to preview it and select **Download PNG**. Mock mode provides simulated diagrams and a
    simulated design. Regenerate older designs to produce structured details and diagrams.
-3. Approve the shared design once. Choose an approved story and optionally record its assignee.
-   The story picker shows whether development is pending, awaiting approval, approved, or rejected.
-   Generate **Development** for that story. The Developer Agent uses its linked requirements,
-   acceptance criteria and applicable files from the shared design. The supported
+3. Approve the shared design once. Choose an approved story or task and optionally record its assignee.
+   The picker shows whether development is pending, awaiting approval, approved, or rejected.
+   Generate **Development** for the selected item. The Developer Agent uses the linked requirements,
+   applicable files from the shared design, and the story's acceptance criteria or the task's description.
+   The supported
    structure is Python 3.11, standard-library code, an `app.py` entry point with `main()`
    and a `raise SystemExit(main())` guard, and up to seven
    optional flat modules named in the approved plan. Edit, reject or regenerate files before approving.
-   Preview source and new-file diffs in Delivery. Story stages are saved separately under `delivery.stories/`.
-   The workbench writes readable Python copies under the run's `code/stories/<story-id>/` directory.
-   Expand **Project code** in Delivery to browse source and test files for all current story bundles.
-   Files with the same name stay under their respective stories and can be integrated through GitHub review.
-   Use **Download story code (ZIP)** to get the selected story's source and generated tests.
+   Preview source and new-file diffs in Delivery. The run stores each story's stages and code in
+   `delivery.stories/` and `code/stories/<story-id>/`, and each task's in `delivery.tasks/` and `code/tasks/<task-id>/`.
+   Expand **Project code** in Delivery to browse source and test files by story or task.
+   Files with the same name stay with their respective work item and can be integrated through GitHub review.
+   Use the ZIP download to get the selected item's source and generated tests.
    To work on your own copy, extract the ZIP into a separate folder.
 4. Generate and approve **Code review**. With a live provider the review checks the generated
    application against the approved architecture, requirements and criteria.
 5. Generate **Test automation**, inspect the unittest scripts and traceability, and run the tests.
+   Task test scripts trace directly to the task's linked requirements.
    Successful execution and human approval are both required. Editing, regenerating or rejecting
-   an earlier stage invalidates later stages for that story. Changing the shared design invalidates
-   dependent story work. Approving another story preserves the existing story's stages.
+   an earlier stage invalidates later stages for that work item. Changing the shared design invalidates
+   dependent work. Approving another item preserves the existing items' stages.
    If the tests fail, inspect the logs. Regenerate tests to include the previous failure in the
    agent's context, or revise Development if the application needs a fix.
-6. Choose **Mock** or **Real GitHub**, then create a draft PR for the selected story. The team can
-   review and integrate the story bundles separately. Mock mode persists branches,
+6. Choose **Mock** or **Real GitHub**, then create a draft PR for the selected story or task. The team can
+   review and integrate the bundles separately. Mock mode persists branches,
    commits and draft PR records with simulated checks under the project's `github/` directory.
    Real mode uses the existing GitHub REST integration and uploads reviewed files into
    `generated/<bundle-id>/`. Identical files for the same story reuse their publication in the same
