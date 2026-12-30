@@ -20,7 +20,8 @@ def test_timeout_cleans_up_restricted_container(monkeypatch):
     assert result["status"] == "timeout" and not result["passed"]
     command = calls[0]
     assert {"--network=none", "--pull=never", "--cap-drop=ALL", "--read-only",
-            "--security-opt=no-new-privileges", "--user=65534:65534"} <= set(command)
+            "--security-opt=no-new-privileges", "--user=65534:65534", "--workdir=/tmp",
+            "--tmpfs=/tmp:rw,noexec,nosuid,size=16m"} <= set(command)
     assert any(item.startswith("type=bind,") and item.endswith(",readonly") for item in command)
     name = command[command.index("--name") + 1]
     assert calls[-1] == ["docker", "rm", "-f", name]
@@ -71,3 +72,26 @@ def test_real_container_reports_failed_assertions():
     )})
     assert result["status"] == "failed" and result["exit_code"] == 1, result
     assert "AssertionError: 1 != 2" in result["output"]
+
+
+@pytest.mark.skipif(os.getenv("SDLC_TEST_DOCKER") != "1", reason="opt-in Docker integration test")
+def test_real_container_supports_relative_fixtures_with_read_only_source():
+    result = test_runner.run_tests({"app.py": "from pathlib import Path\nprint(Path('invoices.json').read_text())\n",
+                                    "test_example.py": """
+import errno
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+class Example(unittest.TestCase):
+    def test_relative_fixture(self):
+        Path('invoices.json').write_text('[]')
+        output = subprocess.check_output([sys.executable, 'app.py'], text=True)
+        self.assertEqual(output.strip(), '[]')
+        for path in (Path('app.py'), Path('/workspace/invoices.json')):
+            with self.assertRaises(OSError) as error:
+                path.write_text('changed')
+            self.assertEqual(error.exception.errno, errno.EROFS)
+"""})
+    assert result["status"] == "passed", result

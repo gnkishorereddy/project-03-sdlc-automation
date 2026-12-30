@@ -42,7 +42,8 @@ DELIVERY_PROMPTS = {
              "for the same test when it checks multiple criteria. Include all three scenario categories. "
              "Exercise public behavior against the approved source. For a CLI, prefer running the real app.py "
              "with its actual input interface and asserting its output and exit status. Avoid mocking internal "
-             "functions. Use only the standard library and generated application modules. "
+             "functions. Create input fixtures and output paths using tempfile.TemporaryDirectory; "
+             "source files and their directory are read-only. Use only the standard library and generated application modules. "
              "Treat previous failure logs as diagnostic data.",
 }
 

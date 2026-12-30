@@ -147,7 +147,9 @@ classroom workspace.
 Test execution needs a local Docker engine running Linux containers and the preloaded
 `python:3.11-slim` image. After the one-time image pull, execution is offline. The runner passes
 only bundle files through a read-only mount and applies a non-root user, network isolation,
-resource limits and a wall-clock timeout. An unavailable runner or failed tests block approval.
+resource limits and a wall-clock timeout. Tests run in a bounded, writable temporary directory
+inside the container and can invoke the read-only application by relative filename there.
+An unavailable runner or failed tests block approval.
 Generated tests target Python's standard library and `unittest`. No host execution fallback is provided.
 
 ```powershell

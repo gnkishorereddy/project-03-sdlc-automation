@@ -6,6 +6,19 @@ from pathlib import Path
 from uuid import uuid4
 
 
+_RUN_TESTS = """\
+from pathlib import Path
+import unittest
+
+source = Path('/workspace')
+for module in source.glob('*.py'):
+    Path(module.name).symlink_to(module)
+suite = unittest.defaultTestLoader.discover(str(source))
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+raise SystemExit(0 if result.wasSuccessful() else 1)
+"""
+
+
 def run_tests(files, *, timeout=25, image="python:3.11-slim"):
     name = "sdlc-tests-" + uuid4().hex
     result = {"passed": False, "status": "unavailable", "exit_code": None, "output": ""}
@@ -33,7 +46,7 @@ def run_tests(files, *, timeout=25, image="python:3.11-slim"):
                 "--env=HTTP_PROXY=", "--env=HTTPS_PROXY=", "--env=ALL_PROXY=", "--env=NO_PROXY=",
                 "--env=http_proxy=", "--env=https_proxy=", "--env=all_proxy=", "--env=no_proxy=",
                 "--mount", f"type=bind,source={root.resolve()},target=/workspace,readonly",
-                "--workdir=/workspace", image, "python", "-B", "-E", "-m", "unittest", "discover", "-v",
+                "--workdir=/tmp", image, "python", "-B", "-E", "-c", _RUN_TESTS,
             )
             if started.returncode:
                 result["output"] = started.stderr[-8000:]
